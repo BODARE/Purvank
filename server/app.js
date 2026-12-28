@@ -45,7 +45,8 @@ export function createApp() {
   app.use(express.static(path.join(root, 'public'), { index: false, maxAge: 0 }));
 
   const api = express.Router();
-  api.use((req, res, next) => { res.set('Cache-Control', 'no-store'); if (req.method !== 'GET' && req.get('X-Purvank') !== '1') throw new Oops(403, 'Request refused.'); next(); });
+  const version = (process.env.RENDER_GIT_COMMIT || `local-${Date.now()}`).slice(0, 20); // tells open pages and apps that a new version is live
+  api.use((req, res, next) => { res.set({ 'Cache-Control': 'no-store', 'X-Version': version }); if (req.method !== 'GET' && req.get('X-Purvank') !== '1') throw new Oops(403, 'Request refused.'); next(); });
   // Limits are generous per address because a whole college lab shares one.
   const lim = (max, minutes, keyGenerator) => rateLimit({ windowMs: minutes * 60e3, limit: max, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many tries. Wait a few minutes and try again.' }, ...(keyGenerator && { keyGenerator }) });
   api.use(lim(12000, 5), express.json({ limit: '3mb' }), cookieParser(), A.loadUser);
@@ -57,7 +58,7 @@ export function createApp() {
     consent_token: u.consent !== 'ok' ? u.consent_token : null, share_college: u.share_college, college_id: u.college_id, must_change: u.must_change, totp_on: u.totp_on,
   } : null);
   api.get('/boot', async (req, res) => res.json({
-    user: me(req.user), subjects: SUBJECTS, contact: process.env.CONTACT_EMAIL || null,
+    user: me(req.user), apk: 1 /* newest Android app shell: match versionCode and the PurvankApp/N user agent */, subjects: SUBJECTS, contact: process.env.CONTACT_EMAIL || null,
     exams: await q('SELECT id,code,name,sections,negative FROM exams WHERE active ORDER BY id'),
   }));
   api.get('/college/:slug', async (req, res) => { const c = await one('SELECT name,slug,city,tagline FROM colleges WHERE slug=$1 AND active', [req.params.slug]); if (!c) throw new Oops(404, 'College not found.'); res.json(c); });

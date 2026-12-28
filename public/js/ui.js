@@ -11,6 +11,7 @@ export async function api(url, { method = 'GET', body, file, ...rest } = {}) {
   let r; const headers = { 'X-Purvank': '1' }; let payload;
   if (file) payload = file; else if (body !== undefined) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
   try { r = await fetch(`/api${url}`, { method, headers, body: payload, ...rest }); } catch { throw new ApiError('No connection. Check your internet and try again.', 0); }
+  const v = r.headers.get('X-Version'); if (v) { state.version ??= v; if (v !== state.version && !state.stale) { state.stale = true; dispatchEvent(new Event('update')); } }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (r.status === 401 && state.user) { state.user = null; if (!document.body.classList.contains('exam')) { go('/login'); toast('You were signed out. Please sign in again.'); } }

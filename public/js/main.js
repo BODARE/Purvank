@@ -7,7 +7,7 @@ const home = (u) => ({ student: '/home', college: '/college', admin: '/admin', t
 const link = (href, t) => `<a href="${href}"${location.pathname === href ? ' aria-current="page"' : ''}>${t}</a>`;
 const page = (html, cls = '') => {
   const u = state.user; const nav = u?.role === 'student' ? link('/home', 'Mocks') + link('/practice', 'Practice') + link('/cap', 'Mock CAP') + link('/profile', 'Profile') : u?.role === 'college' ? link('/college', 'Students') + link('/settings', 'Settings') : u ? link(home(u), 'Admin panel') : link('/login', 'Sign in') + link('/register', 'Register');
-  root.innerHTML = `<header class="site"><div class="in"><a href="/"><img src="/brand/logo.svg" alt="Purvank home"></a><nav class="main" aria-label="Main">${nav}${u ? '<button data-logout>Sign out</button>' : ''}</nav></div></header><main class="${cls}">${html}</main><footer class="site"><a href="/privacy">Privacy</a> · Purvank is an independent practice platform. It is not run by or linked to the State CET Cell or any exam authority.</footer>`;
+  root.innerHTML = `<header class="site"><div class="in"><a href="/"><img src="/brand/logo.svg" alt="Purvank home"></a><nav class="main" aria-label="Main">${nav}${u ? '<button data-logout>Sign out</button>' : ''}</nav></div></header><main class="${cls}">${html}</main><footer class="site"><a href="/privacy">Privacy</a> · ${IN_APP ? '' : '<a href="/app">Android app</a> · '}<button class="textlink" data-update>Check for updates</button> · Purvank is an independent practice platform. It is not run by or linked to the State CET Cell or any exam authority.</footer>`;
 };
 const setTitle = (t) => { document.title = t ? `${t} · Purvank` : 'Purvank: rehearse the whole admission'; };
 
@@ -55,6 +55,10 @@ async function consent(t) {
   if (c.status === 'ok') { draw('ok'); act(); } else form();
 }
 
+const IN_APP = / PurvankApp\/(\d+)/.exec(navigator.userAgent); const APK = '/download/purvank.apk';
+function appPage() {
+  setTitle('Android app'); page(`<div class="wrap mid"><h1>Purvank for Android</h1><p>The same account, mocks and reports as the website. The app also blocks screenshots during an exam. It always shows the newest version of Purvank, so you rarely need to install it again.</p><p><a class="btn main" href="${APK}" download>Download the app</a> <span class="muted small">Android 7 or newer, under 1 MB</span></p><h2>How to install</h2><ol><li>Tap Download, then open the file.</li><li>If your phone asks, allow your browser to install apps.</li><li>Your phone may warn that it does not know this app, because it is not from the Play Store. Install it only if you downloaded it from this page.</li></ol><h2>iPhone</h2><p>Open this site in Safari, tap Share, then Add to Home Screen.</p></div>`);
+}
 function privacy() {
   setTitle('Privacy'); const who = state.contact ? `<a href="mailto:${esc(state.contact)}">${esc(state.contact)}</a>` : 'the Purvank team';
   page(`<div class="wrap mid"><h1>Privacy notice</h1><p>This notice says what Purvank collects, why, and what you can do about it.</p><h2>What we collect</h2><p>Name, mobile number, date of birth, class, exam and district. During mocks: your answers, how sure you were, time per question, scores, and how often you left the exam screen. For students under 18: a parent’s name and mobile number. We do not ask for Aadhaar, photographs or your location.</p><h2>Why</h2><p>To create your account, run mocks fairly, and prepare your reports and practice. In Mock CAP, the category you choose is used for that one calculation and is not saved.</p><h2>Who sees it</h2><p>The Purvank admin team. A college sees your name, mobile number, class, district and scores only if you joined through its link and ticked the box to share. You can turn sharing off in your profile. A college may already have a copy of what it saw before that. We do not sell data or show advertisements.</p><h2>Students under 18</h2><p>A parent or guardian must give consent before any mock can be taken, and can withdraw it with the same link.</p><h2>Your choices</h2><p>In your profile you can correct your details, download your data, stop sharing with a college, or delete your account and everything in it. For questions or complaints, contact ${who}.</p><h2>How long we keep it</h2><p>Until you delete your account or ask us to.</p></div>`);
@@ -182,7 +186,7 @@ let turn = 0;
 export async function route() {
   leaveExam(); const mine = ++turn; const p = location.pathname.replace(/\/$/, '') || '/'; const u = state.user; let m; setTitle(''); scrollTo(0, 0); const need = (r) => { if (!u) { go(`/login?next=${encodeURIComponent(p + location.search)}`, true); return false; } if (!r.includes(u.role)) { go(home(u), true); return false; } return true; };
   try {
-    if (p === '/') return landing(); if (p === '/privacy') return privacy(); if ((m = p.match(/^\/consent\/([\w-]+)$/))) return await consent(m[1]);
+    if (p === '/') return landing(); if (p === '/privacy') return privacy(); if (p === '/app') return appPage(); if ((m = p.match(/^\/consent\/([\w-]+)$/))) return await consent(m[1]);
     if (u?.must_change && p !== '/login') { setTitle('Set your password'); page(`<div class="wrap narrow"><h1>Set your own password</h1><p>You signed in with a password someone else has seen. Choose a new one to continue.</p>${passwordCard()}</div>`); return bindPassword(); }
     if (p === '/login') return u ? go(home(u), true) : login(); if (p === '/register') return await register(); if ((m = p.match(/^\/c\/([\w-]+)$/))) return await register(m[1]);
     if (/^\/(home|practice|cap|ticket|exam|report|profile)/.test(p)) {
@@ -204,5 +208,19 @@ document.addEventListener('click', async (e) => {
   const a = e.target.closest('a[href]'); if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || a.target || a.hasAttribute('download') || a.origin !== location.origin || a.getAttribute('href').startsWith('#') || a.pathname.startsWith('/api/')) return;
   e.preventDefault(); go(a.pathname + a.search);
 });
+// Updates: the site and the app share one version. When a new one is live, offer it, but never during an exam.
+const inExam = () => document.body.classList.contains('exam');
+function offer(title, text, label, act) {
+  if (inExam() || $('#update')) return; const d = document.createElement('div'); d.id = 'update'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', title);
+  d.innerHTML = `<div><b>${title}</b><p>${text}</p></div><div class="row"><button class="btn main" data-now>${label}</button><button class="btn" data-later>Later</button></div>`;
+  $('[data-now]', d).onclick = () => { d.remove(); act(); }; $('[data-later]', d).onclick = () => d.remove(); document.body.append(d);
+}
+const offerSite = () => offer('Update available', 'A new version of Purvank is ready. It takes a few seconds.', 'Update now', () => location.reload());
+const oldShell = () => IN_APP && +IN_APP[1] < state.apk;
+const offerShell = () => offer('New app available', 'Download it, then open the file to install. Your account and data stay as they are.', 'Download', () => { location.href = APK; });
+async function checkUpdates(say) { const u = state.user; const b = await api('/boot'); state.apk = b.apk; if (state.stale) offerSite(); else if (oldShell()) offerShell(); else if (say) toast('You have the latest version.'); state.user = u; }
+let away = 0; document.addEventListener('visibilitychange', () => { if (document.hidden) away = Date.now(); else if (Date.now() - away > 30e3 && !inExam()) checkUpdates().catch(() => {}); });
+addEventListener('update', () => setTimeout(offerSite, 300));
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-update]'); if (b) { b.disabled = true; checkUpdates(true).catch((x) => toast(x.message)).finally(() => { b.disabled = false; }); } });
 addEventListener('route', route); addEventListener('popstate', (e) => { if (document.body.classList.contains('exam')) { history.pushState({}, '', '/home'); } if (location.hash && e.state === null) return; route(); });
-(async () => { for (let i = 0; ; i++) { try { await boot(); break; } catch (e) { root.innerHTML = `<p class="loading">${i ? 'Still connecting. A sleeping server can take up to a minute to wake.' : 'Connecting…'}</p>`; await new Promise((r) => setTimeout(r, 3000)); } } route(); })();
+(async () => { for (let i = 0; ; i++) { try { await boot(); break; } catch (e) { root.innerHTML = `<p class="loading">${i ? 'Still connecting. A sleeping server can take up to a minute to wake.' : 'Connecting…'}</p>`; await new Promise((r) => setTimeout(r, 3000)); } } await route(); if (oldShell()) offerShell(); })();

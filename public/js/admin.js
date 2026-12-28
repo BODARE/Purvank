@@ -8,7 +8,7 @@ let picked = []; // questions handed from the upload page to "create exam"
 function shell(title, html) {
   document.title = `${title} · Purvank admin`; const admin = state.user.role === 'admin'; const p = location.pathname;
   const nav = [...(admin ? [['/admin', 'Overview']] : []), ['/admin/upload', 'Upload paper'], ['/admin/questions', 'Question bank'], ...(admin ? [['/admin/exams', 'Exams'], ['/admin/students', 'Students'], ['/admin/colleges', 'Colleges and staff'], ['/admin/cutoffs', 'CAP cutoffs'], ['/admin/activity', 'Activity log']] : []), ['/admin/settings', 'Settings']];
-  root.innerHTML = `<div class="shell"><nav class="side" aria-label="Admin"><img src="/brand/logo-white.svg" alt="Purvank">${nav.map(([h, t]) => `<a href="${h}"${(h === '/admin' ? p === h : p.startsWith(h)) ? ' aria-current="page"' : ''}>${t}</a>`).join('')}<button data-logout>Sign out</button></nav><main>${html}</main></div>`;
+  root.innerHTML = `<div class="shell"><nav class="side" aria-label="Admin"><img src="/brand/logo-white.svg" alt="Purvank">${nav.map(([h, t]) => `<a href="${h}"${(h === '/admin' ? p === h : p.startsWith(h)) ? ' aria-current="page"' : ''}>${t}</a>`).join('')}<button data-update>Check for updates</button><button data-logout>Sign out</button></nav><main>${html}</main></div>`;
 }
 const M = () => $('.shell main');
 const reveal = (r, what) => `<div class="note"><p><b>${what}</b></p><p>Sign-in: <b>${esc(r.email || r.name)}</b><br>Temporary password: <b class="num">${esc(r.password)}</b></p><p class="small">Copy this now. It is shown only once, and they will choose their own password when they sign in.</p></div>`;

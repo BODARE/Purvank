@@ -25,6 +25,10 @@ Free plans are for trials. The web service sleeps after 15 idle minutes and take
 
 **Upload paper** in the admin panel reads Excel, CSV, Word, PDF, text files and pasted questions. You check every question before it is saved. The template on that page gives the most reliable result. Type formulas between `$` signs, for example `$x^2 + 1$`.
 
+## Android app
+
+`android/` is a small app that opens the live site, blocks screenshots during exams, and handles uploads and downloads. Because it shows the live site, a website update reaches the app without a new APK. Rebuild with `android/build.sh` only when the app shell itself changes, and raise `versionCode` first. The signing key is not in this repository and must stay private.
+
 ## Settings
 
 | Name | Meaning |
