@@ -1,0 +1,96 @@
+// Postgres in production (DATABASE_URL). Without it, an embedded Postgres (PGlite) is used for local work and tests.
+let impl;
+
+export async function connect() {
+  const url = process.env.DATABASE_URL;
+  if (url) {
+    const { default: pg } = await import('pg');
+    const external = new URL(url).hostname.includes('.');
+    const pool = new pg.Pool({
+      connectionString: url, max: Number(process.env.DB_POOL || 8),
+      ...(external && !/sslmode=/.test(url) ? { ssl: true } : {}),
+    });
+    pool.on('error', (e) => console.error('database connection error:', e.message));
+    impl = {
+      query: (s, p) => pool.query(s, p),
+      async tx(fn) {
+        const c = await pool.connect();
+        try {
+          await c.query('BEGIN');
+          const r = await fn((s, p) => c.query(s, p));
+          await c.query('COMMIT');
+          return r;
+        } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
+      },
+      close: () => pool.end(),
+    };
+  } else {
+    if (process.env.NODE_ENV === 'production') throw new Error('DATABASE_URL is required in production');
+    const { PGlite } = await import('@electric-sql/pglite');
+    const lite = new PGlite(process.env.PGLITE_DIR || undefined);
+    impl = {
+      query: (s, p) => lite.query(s, p),
+      tx: (fn) => lite.transaction((t) => fn((s, p) => t.query(s, p))),
+      close: () => lite.close(),
+    };
+  }
+  for (const stmt of SCHEMA.split(';')) if (stmt.trim()) await impl.query(stmt);
+}
+
+export const q = async (s, p) => (await impl.query(s, p)).rows;
+export const one = async (s, p) => (await impl.query(s, p)).rows[0];
+export const tx = (fn) => impl.tx(async (run) => fn(async (s, p) => (await run(s, p)).rows));
+export const close = () => impl.close();
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS colleges(
+  id SERIAL PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL, city TEXT, tagline TEXT,
+  active BOOLEAN NOT NULL DEFAULT true, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS exams(
+  id SERIAL PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, sections JSONB NOT NULL,
+  negative REAL NOT NULL DEFAULT 0, active BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS users(
+  id SERIAL PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT UNIQUE, mobile TEXT UNIQUE,
+  pass TEXT NOT NULL, dob DATE, class_level TEXT, exam_id INT REFERENCES exams(id) ON DELETE SET NULL, district TEXT,
+  college_id INT REFERENCES colleges(id) ON DELETE SET NULL,
+  consent TEXT NOT NULL DEFAULT 'ok', parent_name TEXT, parent_mobile TEXT, consent_token TEXT UNIQUE, consent_at TIMESTAMPTZ,
+  share_college BOOLEAN NOT NULL DEFAULT false, share_at TIMESTAMPTZ, lead_status TEXT NOT NULL DEFAULT 'new', lead_note TEXT,
+  totp_secret TEXT, totp_on BOOLEAN NOT NULL DEFAULT false, totp_last BIGINT NOT NULL DEFAULT 0,
+  must_change BOOLEAN NOT NULL DEFAULT false, active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_login TIMESTAMPTZ);
+CREATE TABLE IF NOT EXISTS sessions(
+  id TEXT PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE, ua TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ NOT NULL);
+CREATE TABLE IF NOT EXISTS images(id SERIAL PRIMARY KEY, mime TEXT NOT NULL, data BYTEA NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS questions(
+  id SERIAL PRIMARY KEY, subject TEXT NOT NULL, class_level INT, chapter TEXT, difficulty TEXT NOT NULL DEFAULT 'medium',
+  body TEXT NOT NULL, options JSONB NOT NULL, answer INT, explanation TEXT, image_id INT REFERENCES images(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'draft', source TEXT, fingerprint TEXT UNIQUE NOT NULL,
+  created_by INT REFERENCES users(id) ON DELETE SET NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS questions_pick ON questions(status, subject, chapter);
+CREATE TABLE IF NOT EXISTS papers(
+  id SERIAL PRIMARY KEY, exam_id INT NOT NULL REFERENCES exams(id), title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'mock',
+  sections JSONB NOT NULL, negative REAL NOT NULL DEFAULT 0, starts_at TIMESTAMPTZ, ends_at TIMESTAMPTZ,
+  max_attempts INT NOT NULL DEFAULT 1, solutions TEXT NOT NULL DEFAULT 'instant', status TEXT NOT NULL DEFAULT 'draft',
+  college_id INT REFERENCES colleges(id) ON DELETE SET NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS paper_questions(
+  paper_id INT NOT NULL REFERENCES papers(id) ON DELETE CASCADE, question_id INT NOT NULL REFERENCES questions(id),
+  section INT NOT NULL, pos INT NOT NULL, marks REAL NOT NULL, PRIMARY KEY(paper_id, question_id));
+CREATE INDEX IF NOT EXISTS pq_question ON paper_questions(question_id);
+CREATE TABLE IF NOT EXISTS attempts(
+  id SERIAL PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE, paper_id INT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+  number INT NOT NULL, roll TEXT NOT NULL, seat TEXT NOT NULL, layout JSONB NOT NULL, answers JSONB NOT NULL DEFAULT '{}',
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(), section INT NOT NULL DEFAULT 0, section_started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  submitted_at TIMESTAMPTZ, auto BOOLEAN NOT NULL DEFAULT false, score REAL, max REAL, correct INT, wrong INT, skipped INT,
+  report JSONB, exits INT NOT NULL DEFAULT 0, UNIQUE(user_id, paper_id, number));
+CREATE INDEX IF NOT EXISTS attempts_paper ON attempts(paper_id, number, score);
+CREATE TABLE IF NOT EXISTS events(
+  id SERIAL PRIMARY KEY, attempt_id INT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE, kind TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS cap_options(
+  id SERIAL PRIMARY KEY, college TEXT NOT NULL, branch TEXT NOT NULL, city TEXT, category TEXT NOT NULL, cutoff REAL NOT NULL,
+  year INT, sample BOOLEAN NOT NULL DEFAULT false, UNIQUE(college, branch, category));
+CREATE TABLE IF NOT EXISTS enquiries(
+  id SERIAL PRIMARY KEY, college TEXT NOT NULL, person TEXT NOT NULL, contact TEXT NOT NULL, message TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS audit(
+  id SERIAL PRIMARY KEY, user_id INT REFERENCES users(id) ON DELETE SET NULL, action TEXT NOT NULL, detail TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now())
+`;

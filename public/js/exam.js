@@ -1,0 +1,113 @@
+// The exam screen. Answers are saved as they are given; without internet they wait on this device and are sent when it returns.
+import { $, $$, api, esc, go, post, rich, root, toast, ask, CONF } from './ui.js';
+
+let stop = () => {};
+export function leaveExam() { stop(); stop = () => {}; document.body.classList.remove('exam'); }
+
+export async function examPage(id) {
+  leaveExam();
+  const key = `pv-exam-${id}`; let d, i = 0, dirty = {}, t0 = 0, saving = false, offline = false, alive = true, moving = false, saveTimer, tickAt = Date.now(), lastLog = 0, retryAt = 0;
+  const store = { get: () => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } }, set: () => { try { localStorage.setItem(key, JSON.stringify({ s: d.section, items: dirty })); } catch { /* storage full or blocked */ } }, clear: () => { try { localStorage.removeItem(key); } catch { /* ignore */ } } };
+  const left = () => Math.max(0, d.left - (performance.now() - t0) / 1000);
+  const elapsed = () => d.elapsedBase + d.sections[d.section].minutes * 60 - left();
+  const item = (q) => ({ a: q.a, c: q.c, t: Math.round(q.t), v: q.v, m: q.m, f: q.f });
+  const touch = (q, wait = 700) => { dirty[q.id] = item(q); store.set(); clearTimeout(saveTimer); saveTimer = setTimeout(save, wait); };
+
+  async function save() {
+    if (saving || !alive || !Object.keys(dirty).length) return !Object.keys(dirty).length;
+    saving = true; const sent = dirty; dirty = {}; let ok = false;
+    try {
+      const r = await api(`/attempts/${id}/answers`, { method: 'PUT', body: { items: sent } }); offline = false; ok = true;
+      if (!alive) return true;
+      if (r.submitted) return finishUp(); if (r.section !== d.section) { await load(); return true; }
+      if (Object.keys(dirty).length) store.set(); else store.clear(); d.left = r.left; t0 = performance.now();
+    } catch (e) {
+      dirty = { ...sent, ...dirty }; store.set();
+      if (e.status === 401) { alive = false; veil('You signed in on another device', 'This exam can be open on one device only. Your saved answers are safe. Sign in here to continue.', 'Sign in', () => { leaveExam(); go(`/login?next=/exam/${id}`); }); return false; }
+      if (e.status && e.status !== 429 && e.status < 500) toast(e.message); offline = true;
+    } finally { saving = false; status(); }
+    return ok;
+  }
+  const status = () => { const s = $('#sync'); if (s) s.textContent = offline ? 'No internet. Answers are kept on this device.' : ''; };
+  function finishUp() { store.clear(); leaveExam(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); go(`/report/${id}`, true); return true; }
+
+  async function load(finish) {
+    const r = finish === undefined ? await api(`/attempts/${id}`) : await post(`/attempts/${id}/finish`, { section: finish });
+    if (r.submitted) { finishUp(); return; }
+    d = r; t0 = performance.now(); i = 0; const kept = store.get();
+    if (kept?.s === d.section) for (const q of d.questions) if (kept.items[q.id]) { Object.assign(q, kept.items[q.id]); dirty[q.id] = item(q); }
+    d.questions[0].v = true; frame(); draw(); if (Object.keys(dirty).length) save();
+  }
+
+  function veil(h, p, b, fn) { $('.veil')?.remove(); const v = document.createElement('div'); v.className = 'veil'; v.setAttribute('role', 'alertdialog'); v.innerHTML = `<div><h2>${esc(h)}</h2><p>${esc(p)}</p><button class="btn main">${esc(b)}</button></div>`; $('button', v).onclick = () => { v.remove(); fn(); }; root.append(v); $('button', v).focus(); }
+  const canFull = () => document.documentElement.requestFullscreen && document.fullscreenEnabled;
+  const full = () => canFull() && document.documentElement.requestFullscreen().catch(() => {});
+
+  function frame() {
+    const mark = `<svg xmlns="http://www.w3.org/2000/svg" width="260" height="150"><text x="10" y="110" transform="rotate(-24 100 80)" font-family="sans-serif" font-size="17">${esc(d.name)} ${esc(d.roll)}</text></svg>`;
+    root.innerHTML = `<div class="xtop"><b>${esc(d.title)}</b><span class="small">Roll ${esc(d.roll)}</span><span class="small" id="sync" role="status"></span><span class="clock" id="clock" role="timer" aria-label="Time left"></span></div>
+      <div class="xmain"><section class="xq"><div class="wm"></div><div id="q"></div></section>
+      <aside class="xside" id="side"><button class="btn sm palbtn" data-close style="margin-bottom:14px">Back to question</button>
+      ${d.sections.length > 1 ? `<p class="small"><b>Section ${d.section + 1} of ${d.sections.length}: ${esc(d.sections[d.section].name)}</b><br>You cannot return to a finished section.</p>` : ''}
+      <div id="ghost"></div><div id="pal"></div><p class="small muted">Filled: answered. Dark ring: seen, not answered. Yellow dot: marked for review.</p>
+      <button class="btn main" id="finish" style="width:100%">${d.section < d.sections.length - 1 ? 'Finish section' : 'Submit exam'}</button></aside></div>
+      <div class="xbar"><button class="btn" id="prev">Previous</button><button class="btn" id="mark"></button><button class="btn" id="clear">Clear</button><button class="btn palbtn" id="pals">All</button><span class="sp"></span><button class="btn ink" id="next">Next</button></div>`;
+    $('.wm').style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(mark)}")`;
+    $('#prev').onclick = () => jump(i - 1); $('#next').onclick = () => (i < d.questions.length - 1 ? jump(i + 1) : $('#side').classList.add('open'));
+    $('#mark').onclick = () => { const q = d.questions[i]; q.m = !q.m; touch(q); draw(); };
+    $('#clear').onclick = () => { const q = d.questions[i]; q.a = null; q.c = null; touch(q); draw(); };
+    $('#pals').onclick = () => $('#side').classList.add('open'); $('[data-close]').onclick = () => $('#side').classList.remove('open');
+    $('#pal').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) { $('#side').classList.remove('open'); jump(+b.dataset.i); } };
+    $('#finish').onclick = () => {
+      const blank = d.questions.filter((q) => q.a === null).length; const last = d.section === d.sections.length - 1;
+      if (ask(`${last ? 'Submit your exam' : 'Finish this section'}? ${blank ? `${blank} question${blank > 1 ? 's are' : ' is'} not answered. ` : ''}You cannot come back${last ? '.' : ' to it.'}`)) finish();
+    };
+  }
+  async function finish() {
+    if (moving) return; moving = true; $('#finish').disabled = true;
+    for (let k = 0; k < 40 && saving; k++) await new Promise((r) => setTimeout(r, 100));
+    const s = d.section;
+    try { const ok = await save(); if (!alive) return; if (!ok && offline) throw new Error('No internet. Your answers are safe here. Keep this page open and we will send them when you are back online.'); if (s === d.section) { dirty = {}; store.clear(); await load(s); } } catch (e) { retryAt = Date.now() + 5000; toast(e.message); } finally { moving = false; const b = $('#finish'); if (b) b.disabled = false; }
+  }
+  function jump(n) { if (n < 0 || n >= d.questions.length) return; count(); i = n; const q = d.questions[i]; q.v = true; touch(q, 2500); draw(); $('.xq').scrollIntoView({ block: 'start' }); $('#qh').focus({ preventScroll: true }); }
+  function count() { const now = Date.now(); const s = Math.min(5, (now - tickAt) / 1000); tickAt = now; if (d) d.questions[i].t += s; }
+  function draw() {
+    const q = d.questions[i];
+    $('#q').innerHTML = `<div class="row between"><h2 id="qh" tabindex="-1" style="outline:0">Question ${i + 1} <span class="muted small">of ${d.questions.length}</span></h2><span class="small muted">${esc(q.subject)} · +${q.marks}${d.negative ? ` / −${q.marks * d.negative}` : ''}</span></div>
+      <div class="qbody pre">${rich(q.body)}</div>${q.image ? `<img class="qimg" src="/api/images/${q.image}" alt="Figure for question ${i + 1}">` : ''}
+      <div role="radiogroup" aria-labelledby="qh">${q.options.map((o, k) => `<label class="opt"><input type="radio" name="o" value="${k}"${q.a === k ? ' checked' : ''}><b>${'ABCD'[k]}</b><span>${rich(o)}</span></label>`).join('')}</div>
+      <div style="margin-top:20px${q.a === null ? ';visibility:hidden' : ''}" id="conf"><p class="label">How sure are you?</p><div class="seg" role="radiogroup" aria-label="How sure are you?">${Object.entries(CONF).map(([k, v]) => `<label><input type="radio" name="c" value="${k}"${q.c === k ? ' checked' : ''}>${v}</label>`).join('')}</div><p class="small muted" style="margin-top:6px">This does not change your marks. It shows in your report where you were guessing.</p></div>`;
+    $$('[name=o]').forEach((x) => { x.onchange = () => { q.a = +x.value; q.f ??= Math.round(elapsed()); $('#conf').style.visibility = 'visible'; touch(q); palette(); }; });
+    $$('[name=c]').forEach((x) => { x.onchange = () => { q.c = x.value; touch(q); }; });
+    $('#prev').disabled = i === 0; $('#mark').textContent = q.m ? 'Unmark' : 'Mark'; $('#next').textContent = i === d.questions.length - 1 ? 'Review' : 'Next'; palette();
+  }
+  function palette() {
+    let last = ''; let h = '';
+    d.questions.forEach((q, k) => { if (q.subject !== last) { h += `${last ? '</div>' : ''}<p class="label small">${esc(q.subject)}</p><div class="pal">`; last = q.subject; } h += `<button data-i="${k}" class="${q.a !== null ? 'done' : q.v ? 'seen' : ''}${q.m ? ' mark' : ''}"${k === i ? ' aria-current="true"' : ''} aria-label="Question ${k + 1}, ${q.a !== null ? 'answered' : 'not answered'}${q.m ? ', marked' : ''}">${k + 1}</button>`; });
+    $('#pal').innerHTML = `${h}</div>`;
+  }
+  function ghost() {
+    if (!d.ghost) return; const now = elapsed(); const g = d.ghost.filter((s) => s <= now).length; const me = d.answeredBefore + d.questions.filter((q) => q.a !== null).length;
+    const h = `<div class="note small"><b>You: ${me} answered. Last time: ${g}.</b><br>${me > g ? 'You are ahead of your last attempt.' : me < g ? 'Your last attempt was quicker here.' : 'Level with your last attempt.'}</div>`; if ($('#ghost').innerHTML !== h) $('#ghost').innerHTML = h;
+  }
+  const clock = setInterval(() => {
+    if (!d || !alive) return; count(); const s = left(); const c = $('#clock'); if (!c) return;
+    c.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`; c.classList.toggle('low', s < 300);
+    ghost();
+    if (s <= 0 && !moving && Date.now() > retryAt) finish();
+  }, 500);
+  const beat = setInterval(() => { if (d && alive) touch(d.questions[i], 0); }, 15000);
+
+  const log = (kind) => { if (!alive || !d || Date.now() - lastLog < 1500) return; lastLog = Date.now(); post(`/attempts/${id}/event`, { kind }).catch(() => {}); };
+  const L = [
+    [document, 'visibilitychange', () => { if (document.hidden) log('left_tab'); else if (alive && d) veil('You left the exam screen', 'This was recorded. The clock kept running. Stay on this page until you submit.', 'Continue exam', full); }],
+    [document, 'fullscreenchange', () => { if (!document.fullscreenElement && alive && !document.hidden) { log('left_fullscreen'); veil('Return to full screen', 'The exam runs in full screen. Leaving it is recorded, and the clock keeps running.', 'Continue exam', full); } }],
+    [document, 'copy', (e) => { e.preventDefault(); log('copy_blocked'); }], [document, 'contextmenu', (e) => e.preventDefault()],
+    [window, 'online', () => save()], [window, 'beforeunload', (e) => { if (alive) { store.set(); e.preventDefault(); } }],
+  ];
+  L.forEach(([t, e, f]) => t.addEventListener(e, f));
+  stop = () => { alive = false; clearInterval(clock); clearInterval(beat); clearTimeout(saveTimer); L.forEach(([t, e, f]) => t.removeEventListener(e, f)); };
+  document.body.classList.add('exam'); root.innerHTML = '<p class="loading">Opening your paper…</p>';
+  try { await load(); } catch (e) { leaveExam(); throw e; }
+  if (alive && canFull() && !document.fullscreenElement) veil('Ready to continue?', 'The exam opens in full screen.', 'Open exam', full);
+}
