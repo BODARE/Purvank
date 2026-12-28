@@ -3,13 +3,21 @@ import { createHash } from 'node:crypto';
 import { q, one, tx } from './db.js';
 import { hashPassword } from './auth.js';
 import { fingerprint } from './importer.js';
+import { build } from './exam.js';
 
 const group = (name, minutes, ...subjects) => ({ name, minutes, subjects: subjects.map(([subject, count, marks]) => ({ subject, count, marks })) });
+const full = (minutes, ...subjects) => [{ name: 'Full paper', minutes, subjects: subjects.map(([subject, count, marks, extra]) => ({ subject, count, marks, ...extra })) }];
+// Patterns checked 23 Dec 2026 from published summaries. The admin panel asks for each one to be confirmed in the official bulletin.
+// [code, name, category, sections, negative marking as a share of the marks, based on]
 const EXAMS = [
-  ['MHTCET-PCM', 'MHT CET (PCM)', [group('Physics and Chemistry', 90, ['Physics', 50, 1], ['Chemistry', 50, 1]), group('Mathematics', 90, ['Mathematics', 50, 2])], 0],
-  ['MHTCET-PCB', 'MHT CET (PCB)', [group('Physics and Chemistry', 90, ['Physics', 50, 1], ['Chemistry', 50, 1]), group('Biology', 90, ['Biology', 100, 1])], 0],
+  ['MHTCET-PCM', 'MHT CET (PCM)', 'State CET', [group('Physics and Chemistry', 90, ['Physics', 50, 1], ['Chemistry', 50, 1]), group('Mathematics', 90, ['Mathematics', 50, 2])], 0, '2026 brochure'],
+  ['MHTCET-PCB', 'MHT CET (PCB)', 'State CET', [group('Physics and Chemistry', 90, ['Physics', 50, 1], ['Chemistry', 50, 1]), group('Biology', 90, ['Biology', 100, 1])], 0, '2026 brochure'],
+  ['NEET-UG', 'NEET UG', 'Medical', full(180, ['Physics', 45, 4], ['Chemistry', 45, 4], ['Biology', 90, 4]), 0.25, '2026 pattern'],
+  ['JEE-MAIN', 'JEE Main (Paper 1)', 'Engineering', full(180, ['Mathematics', 25, 4, { numeric: 5 }], ['Physics', 25, 4, { numeric: 5 }], ['Chemistry', 25, 4, { numeric: 5 }]), 0.25, '2027 bulletin'],
+  ['CUET-UG', 'CUET UG (one subject)', 'University', full(60, ['Physics', 50, 5]), 0.2, '2026 pattern'],
+  ['MAH-MBA', 'MAH-MBA CET', 'Postgraduate', full(120, ['Logical Reasoning', 60, 1], ['Quantitative Aptitude', 45, 1], ['Verbal Ability', 45, 1]), 0, '2027 pattern: 150 questions in 2 hours. The split between sections is a placeholder'],
+  ['MAH-MCA', 'MAH-MCA CET', 'Postgraduate', full(90, ['Mathematics', 30, 2], ['Logical Reasoning', 30, 2], ['English', 10, 2], ['Computer Concepts', 30, 2]), 0, '2027 syllabus: 100 questions in 90 minutes. Confirm the split between sections'],
 ];
-
 // [class, chapter, difficulty, question, [options], correct index, explanation]
 const BANK = {
   Physics: [
@@ -70,6 +78,67 @@ const BANK = {
   ],
 };
 
+const MORE = {
+  'Logical Reasoning': [
+    [null, 'Number Series', 'easy', 'Find the next number: 3, 7, 15, 31, ?', ['47', '55', '63', '65'], 2, 'Each term is double the one before, plus 1: $31 \\times 2 + 1 = 63$.'],
+    [null, 'Coding and Decoding', 'easy', 'If CAT is written as DBU, how is DOG written?', ['EPH', 'CNF', 'EPG', 'FQI'], 0, 'Each letter moves one place forward: D to E, O to P, G to H.'],
+    [null, 'Blood Relations', 'medium', 'Ravi says, “She is the daughter of my grandfather’s only son.” How is she related to Ravi?', ['Aunt', 'Sister', 'Cousin', 'Mother'], 1, 'His grandfather’s only son is Ravi’s father, so she is his sister.'],
+    [null, 'Directions', 'medium', 'Meera walks 6 km north, then 8 km east. How far is she from the start?', ['7 km', '10 km', '12 km', '14 km'], 1, '$\\sqrt{6^2 + 8^2} = 10$ km.'],
+    [null, 'Syllogisms', 'medium', 'All roses are flowers. Some flowers are red. Which conclusion must be true?', ['Some roses are red', 'All flowers are roses', 'Some flowers are roses', 'No rose is red'], 2, 'All roses are flowers, so some flowers are roses. Nothing links roses with red.'],
+    [null, 'Arrangements', 'hard', 'In how many ways can 5 people sit around a round table?', ['20', '24', '60', '120'], 1, 'Around a circle: $(5 - 1)! = 24$.'],
+    [null, 'Clocks and Calendars', 'hard', 'What is the angle between the hands of a clock at 3:30?', ['60°', '75°', '90°', '105°'], 1, 'Hour hand at $3.5 \\times 30 = 105°$, minute hand at $180°$. The difference is $75°$.'],
+    [null, 'Ranking', 'easy', 'Asha is 12th from the front and 18th from the back of a queue. How many people are in it?', ['28', '29', '30', '31'], 1, '$12 + 18 - 1 = 29$.'],
+  ],
+  'Quantitative Aptitude': [
+    [null, 'Percentages', 'easy', 'A price rises by 25% and then falls by 20%. The final change is:', ['5% rise', '5% fall', 'no change', '1% rise'], 2, '$1.25 \\times 0.80 = 1$.'],
+    [null, 'Profit and Loss', 'easy', 'An item bought for ₹400 is sold for ₹460. The profit is:', ['12%', '13%', '15%', '16%'], 2, '$60/400 = 15\\%$.'],
+    [null, 'Time and Work', 'medium', 'A finishes a job in 12 days and B in 6 days. Working together they need:', ['3 days', '4 days', '5 days', '9 days'], 1, '$1/12 + 1/6 = 1/4$ of the job each day.'],
+    [null, 'Speed and Distance', 'medium', 'A 150 m train passes a pole in 9 seconds. Its speed is:', ['54 km/h', '60 km/h', '66 km/h', '72 km/h'], 1, '$150/9 = 16.67$ m/s, which is 60 km/h.'],
+    [null, 'Simple Interest', 'easy', 'Simple interest on ₹5,000 at 8% a year for 3 years is:', ['₹1,000', '₹1,200', '₹1,250', '₹1,500'], 1, '$5000 \\times 0.08 \\times 3 = 1200$.'],
+    [null, 'Averages', 'medium', 'The average of 5 numbers is 20. When one is removed the average is 18. The number removed is:', ['22', '24', '26', '28'], 3, '$5 \\times 20 - 4 \\times 18 = 28$.'],
+    [null, 'Ratio and Proportion', 'medium', 'If $a : b = 2 : 3$ and $b : c = 4 : 5$, then $a : c$ is:', ['8 : 15', '2 : 5', '6 : 15', '8 : 12'], 0, '$\\frac{2}{3} \\times \\frac{4}{5} = \\frac{8}{15}$.'],
+    [null, 'Compound Interest', 'hard', '₹8,000 at 5% a year, compounded yearly, earns in 2 years:', ['₹800', '₹810', '₹820', '₹840'], 2, '$8000 \\times (1.05^2 - 1) = 820$.'],
+  ],
+  'Verbal Ability': [
+    [null, 'Synonyms', 'easy', 'Choose the word closest in meaning to “abundant”.', ['Scarce', 'Plentiful', 'Costly', 'Distant'], 1, 'Abundant means available in large amounts.'],
+    [null, 'Antonyms', 'easy', 'Choose the word opposite in meaning to “transparent”.', ['Opaque', 'Clear', 'Thin', 'Bright'], 0, 'Light passes through something transparent, but not through something opaque.'],
+    [null, 'Grammar', 'medium', 'Choose the correct sentence.', ['Neither of the answers are right.', 'Neither of the answers is right.', 'Neither of the answer is right.', 'Neither of the answers were right.'], 1, '“Neither” takes a singular verb, and “of the” takes a plural noun.'],
+    [null, 'Fill in the Blanks', 'easy', 'She has been working here ____ 2019.', ['for', 'from', 'since', 'by'], 2, 'Use “since” with a starting point in time.'],
+    [null, 'Idioms', 'medium', '“To burn the midnight oil” means:', ['to waste fuel', 'to work or study late into the night', 'to cook at night', 'to cause a fire'], 1, 'The phrase comes from working by an oil lamp.'],
+    [null, 'Spelling', 'medium', 'Choose the correct spelling.', ['Accomodate', 'Acommodate', 'Accommodate', 'Acomodate'], 2, 'Double c and double m.'],
+    [null, 'Grammar', 'medium', 'Change to passive: “The clerk typed the letter.”', ['The letter is typed by the clerk.', 'The letter was typed by the clerk.', 'The letter has been typed by the clerk.', 'The letter was being typed by the clerk.'], 1, 'Simple past becomes “was” with the past participle.'],
+    [null, 'Vocabulary', 'hard', 'A person who can use both hands equally well is:', ['ambiguous', 'ambidextrous', 'ambivalent', 'amphibious'], 1, 'Ambidextrous describes equal skill with both hands.'],
+  ],
+  'Computer Concepts': [
+    [null, 'Number Systems', 'easy', 'The binary number 1011 in decimal is:', ['9', '10', '11', '13'], 2, '$8 + 0 + 2 + 1 = 11$.'],
+    [null, 'Data Structures', 'easy', 'Which data structure works on last in, first out?', ['Queue', 'Stack', 'Tree', 'Graph'], 1, 'The last item pushed on a stack is the first to be popped.'],
+    [null, 'Algorithms', 'medium', 'The worst-case number of comparisons in binary search of $n$ sorted items grows as:', ['$n$', '$\\log n$', '$n \\log n$', '$n^2$'], 1, 'Each step halves the part left to search.'],
+    [null, 'Databases', 'medium', 'Which key uniquely identifies each row of a table?', ['Foreign key', 'Primary key', 'Candidate row', 'Index file'], 1, 'A primary key is unique and never empty.'],
+    [null, 'Networks', 'medium', 'Which protocol turns a website name into an IP address?', ['HTTP', 'FTP', 'DNS', 'SMTP'], 2, 'The Domain Name System looks up the address for a name.'],
+    [null, 'Operating Systems', 'medium', 'Two processes each wait for something the other holds. This is called:', ['paging', 'deadlock', 'swapping', 'caching'], 1, 'Neither process can go on, so both are stuck.'],
+    [null, 'Boolean Algebra', 'hard', 'The expression $A + \\overline{A}B$ simplifies to:', ['$A$', '$B$', '$AB$', '$A + B$'], 3, '$A + \\overline{A}B = (A + \\overline{A})(A + B) = A + B$.'],
+    [null, 'Computer Basics', 'easy', 'Which memory loses its contents when the power is off?', ['ROM', 'RAM', 'SSD', 'DVD'], 1, 'RAM is volatile.'],
+  ],
+  English: [
+    [null, 'Grammar', 'easy', 'Choose the correct article: “He is ____ honest man.”', ['a', 'an', 'the', 'no article'], 1, 'The h in “honest” is silent, so the word starts with a vowel sound.'],
+    [null, 'Vocabulary', 'easy', 'The plural of “criterion” is:', ['criterions', 'criterias', 'criteria', 'criterion'], 2, 'The word comes from Greek and keeps the plural “criteria”.'],
+    [null, 'Prepositions', 'medium', 'She is good ____ mathematics.', ['in', 'at', 'on', 'with'], 1, 'The usual phrase is “good at”.'],
+    [null, 'Tenses', 'medium', 'By the time we arrived, the film ____.', ['started', 'has started', 'had started', 'starts'], 2, 'Use the past perfect for the earlier of two past events.'],
+  ],
+};
+// Numerical and multiple-answer questions, used by JEE-style papers: [subject, class, chapter, difficulty, question, options, key, explanation]
+const TYPED = [
+  ['Physics', 11, 'Kinematics', 'easy', 'A car starts from rest and accelerates at 3 m/s² for 6 s. How far does it travel, in metres?', [], { v: 54, tol: 0 }, '$s = \\frac12 a t^2 = \\frac12 \\times 3 \\times 36 = 54$ m.'],
+  ['Physics', 12, 'Current Electricity', 'medium', 'Resistors of 6 Ω and 12 Ω are joined in parallel across 12 V. What total current flows, in amperes?', [], { v: 3, tol: 0 }, 'The combined resistance is 4 Ω, so $I = 12/4 = 3$ A.'],
+  ['Chemistry', 11, 'Basic Concepts', 'easy', 'How many grams of NaOH are in 500 mL of a 0.2 M solution? (NaOH = 40)', [], { v: 4, tol: 0 }, '$0.2 \\times 0.5 \\times 40 = 4$ g.'],
+  ['Chemistry', 12, 'Electrochemistry', 'medium', 'The oxidation number of chromium in $K_2Cr_2O_7$ is +$x$. Find $x$.', [], { v: 6, tol: 0 }, '$2(+1) + 2x + 7(-2) = 0$ gives $x = 6$.'],
+  ['Mathematics', 11, 'Sequences', 'easy', 'Find the sum of the first 20 natural numbers.', [], { v: 210, tol: 0 }, '$\\frac{20 \\times 21}{2} = 210$.'],
+  ['Mathematics', 12, 'Definite Integration', 'medium', 'Evaluate $\\int_0^3 x^2\\,dx$.', [], { v: 9, tol: 0 }, '$\\left[x^3/3\\right]_0^3 = 9$.'],
+  ['Physics', 11, 'Units and Dimensions', 'medium', 'Which of these are vector quantities?', ['Momentum', 'Energy', 'Torque', 'Temperature'], [0, 2], 'Momentum and torque have direction. Energy and temperature do not.'],
+  ['Chemistry', 11, 'Chemical Bonding', 'medium', 'Which of these molecules are linear?', ['$CO_2$', '$H_2O$', '$BeCl_2$', '$NH_3$'], [0, 2], '$CO_2$ and $BeCl_2$ have two bond regions and no lone pair on the centre atom.'],
+  ['Mathematics', 11, 'Quadratic Equations', 'medium', 'Which values are roots of $x^2 - 5x + 6 = 0$?', ['1', '2', '3', '6'], [1, 2], '$(x - 2)(x - 3) = 0$.'],
+];
+
 const SAMPLE_CAP = [['Sahyadri Sample College', 'Pune', 97.2], ['Bhima Sample Institute', 'Pune', 91.5], ['Godavari Sample College', 'Nashik', 84], ['Panchganga Sample Institute', 'Kolhapur', 72]]
   .flatMap(([c, city, base]) => [['Computer Engineering', 0], ['AI and Data Science', -2.5], ['Electronics', -8], ['Mechanical Engineering', -19]]
     .flatMap(([b, d]) => [['OPEN', 0], ['OBC', -2.8], ['EWS', -1.6], ['SC', -11], ['ST', -22]].map(([k, e]) => [c, b, city, k, Math.round((base + d + e) * 10) / 10])));
@@ -94,10 +163,14 @@ export async function seed() {
       });
     }
   }
-  if (await one('SELECT 1 FROM exams')) return;
+  if (!(await one('SELECT 1 FROM exams'))) await first();
+  if (!(await one(`SELECT 1 FROM settings WHERE key='all_exams_added'`))) await expand();
+}
+
+async function first() {
   await tx(async (t) => {
     const exam = {};
-    for (const [code, name, sections, neg] of EXAMS) exam[code] = (await t('INSERT INTO exams(code,name,sections,negative) VALUES($1,$2,$3,$4) RETURNING id', [code, name, JSON.stringify(sections), neg]))[0].id;
+    for (const [code, name, , sections, neg] of EXAMS.slice(0, 2)) exam[code] = (await t('INSERT INTO exams(code,name,sections,negative) VALUES($1,$2,$3,$4) RETURNING id', [code, name, JSON.stringify(sections), neg]))[0].id;
     const ids = {};
     for (const [subject, list] of Object.entries(BANK)) {
       ids[subject] = [];
@@ -112,5 +185,24 @@ export async function seed() {
       let pos = 0; for (const s of sections[0].subjects) for (const id of ids[s.subject].slice(0, 8)) await t('INSERT INTO paper_questions VALUES($1,$2,0,$3,$4)', [p.id, id, pos++, s.marks]);
     }
     for (const r of SAMPLE_CAP) await t('INSERT INTO cap_options(college,branch,city,category,cutoff,sample) VALUES($1,$2,$3,$4,$5,true)', r);
+  });
+}
+
+/** Adds every exam, the wider starter set and their diagnostics. Runs once, on new and existing databases, and never changes what is there. */
+async function expand() {
+  await tx(async (t) => {
+    const add = async (subject, cls, ch, diff, body, options, type, answer, key, exp) => { await t(`INSERT INTO questions(subject,class_level,chapter,difficulty,body,options,qtype,answer,key,explanation,status,source,fingerprint) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'approved','Purvank starter set',$11) ON CONFLICT(fingerprint) DO NOTHING`, [subject, cls, ch, diff, body, JSON.stringify(options), type, answer, key === null ? null : JSON.stringify(key), exp, fingerprint(body, options)]); };
+    for (const [subject, list] of Object.entries(MORE)) for (const [cls, ch, diff, body, options, ans, exp] of list) await add(subject, cls, ch, diff, body, options, 'single', ans, null, exp);
+    for (const [subject, cls, ch, diff, body, options, key, exp] of TYPED) await add(subject, cls, ch, diff, body, options, Array.isArray(key) ? 'multiple' : 'numeric', null, key, exp);
+    for (const [code, name, category, sections, neg, based] of EXAMS) await t(`INSERT INTO exams(code,name,category,sections,negative,based_on) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(code) DO UPDATE SET category=EXCLUDED.category,based_on=COALESCE(exams.based_on,EXCLUDED.based_on)`, [code, name, category, JSON.stringify(sections), neg, based]);
+    const D = { 'NEET-UG': [['Physics', 8, 4], ['Chemistry', 8, 4], ['Biology', 8, 4]], 'JEE-MAIN': [['Mathematics', 8, 4, { numeric: 2 }], ['Physics', 8, 4, { numeric: 2 }], ['Chemistry', 8, 4, { numeric: 2 }]], 'CUET-UG': [['Physics', 10, 5]], 'MAH-MBA': [['Logical Reasoning', 8, 1], ['Quantitative Aptitude', 8, 1], ['Verbal Ability', 8, 1]], 'MAH-MCA': [['Mathematics', 6, 2], ['Logical Reasoning', 6, 2], ['English', 4, 2], ['Computer Concepts', 8, 2]] };
+    const T = { 'NEET-UG': 24, 'JEE-MAIN': 45, 'CUET-UG': 12, 'MAH-MBA': 20, 'MAH-MCA': 22 };
+    for (const [code, subs] of Object.entries(D)) {
+      const [e] = await t('SELECT id,name,negative FROM exams WHERE code=$1', [code]); if ((await t(`SELECT 1 FROM papers WHERE exam_id=$1 AND kind='diagnostic'`, [e.id])).length) continue;
+      const sections = full(T[code], ...subs); sections[0].name = 'Diagnostic'; const { rows, short } = await build(t, sections, e.id); if (short.length) continue;
+      const [p] = await t(`INSERT INTO papers(exam_id,title,kind,sections,negative,max_attempts,solutions,status) VALUES($1,$2,'diagnostic',$3,$4,3,'instant','live') RETURNING id`, [e.id, `Free diagnostic: ${e.name.replace(/ \(.*/, '')}`, JSON.stringify(sections), e.negative]);
+      for (const [i, r] of rows.entries()) await t('INSERT INTO paper_questions VALUES($1,$2,$3,$4,$5)', [p.id, r[0], r[1], i, r[2]]);
+    }
+    await t(`INSERT INTO settings(key,value) VALUES('all_exams_added','true')`);
   });
 }

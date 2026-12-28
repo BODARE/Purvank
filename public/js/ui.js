@@ -1,4 +1,6 @@
 import katex from '/vendor/katex/katex.mjs';
+import { icon } from './icons.js';
+export { icon };
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 export const root = $('#app');
@@ -14,7 +16,7 @@ export async function api(url, { method = 'GET', body, file, ...rest } = {}) {
   const v = r.headers.get('X-Version'); if (v) { state.version ??= v; if (v !== state.version && !state.stale) { state.stale = true; dispatchEvent(new Event('update')); } }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (r.status === 401 && state.user) { state.user = null; if (!document.body.classList.contains('exam')) { go('/login'); toast('You were signed out. Please sign in again.'); } }
+    if (r.status === 401 && state.user) { state.user = null; if (!document.body.classList.contains('exam') && url !== '/logout') { go('/login'); toast('You were signed out. Please sign in again.'); } }
     throw new ApiError(d.error || 'Something went wrong. Please try again.', r.status, d);
   }
   return d;
@@ -47,3 +49,19 @@ export const plural = (n, w, ws = `${w}s`) => `${n} ${n === 1 ? w : ws}`;
 export const options = (list, sel, first) => (first ? `<option value="">${esc(first)}</option>` : '') + list.map((o) => { const [v, t] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}"${String(v) === String(sel ?? '') ? ' selected' : ''}>${esc(t)}</option>`; }).join('');
 export const ask = (m) => window.confirm(m);
 export const CONF = { sure: 'Sure', unsure: 'Not sure', guess: 'Guess' };
+
+export const strip = (t) => (t ? `<span class="strip" role="img" aria-label="${[...t].filter((x) => x === 'r').length} right of ${t.length}">${[...t].map((x) => `<i class="${x}"></i>`).join('')}</span>` : '');
+export const LEGEND = '<div class="legend"><span><i class="r"></i>Right</span><span><i class="w"></i>Wrong</span><span><i></i>Seen, left blank</span><span><i class="t"></i>Never reached</span></div>';
+export const mins = (m) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`);
+export const minus = (neg) => (neg ? `Wrong answer: −${n1(neg * 100)}% of its marks` : 'No negative marking');
+/** The correct answer in words, for any question type. */
+export const keyText = (q) => (q.type === 'numeric' || q.qtype === 'numeric' ? (q.key ? `${q.key.v}${q.key.tol ? ` (± ${q.key.tol})` : ''}` : '') : q.key ? q.key.map((k) => 'ABCD'[k]).join(' and ') : 'ABCD'[q.answer] || '');
+export const isKey = (q, k) => (Array.isArray(q.key) ? q.key.includes(k) : q.answer === k);
+/** Signed-in frame. nav: [[href, label, icon, badge]], tabs: the phone's bottom bar. */
+export function frame(title, nav, tabs, html) {
+  document.title = `${title} · Purvank`; const p = location.pathname.replace(/^\/admin\/(exams\/\d+\/results|report\/\d+)$/, '/admin/results').replace(/^\/report\/\d+$/, '/results').replace(/^\/ticket\/\d+$/, '/tests'); const on = (h) => (['/home', '/admin', '/college'].includes(h) ? p === h : p === h || p.startsWith(`${h}/`)); const cur = (h) => (on(h) ? ' aria-current="page"' : '');
+  const bell = state.user.role === 'student' ? `<a href="/notices" aria-label="Notifications${state.unread ? `, ${state.unread} new` : ''}">${icon('bell', 22)}${state.unread ? '<span class="dot"></span>' : ''}</a>` : '';
+  root.innerHTML = `<div class="shell${tabs ? ' has-tabs' : ''}"><div class="bar-top"><a href="/" style="padding:0"><img src="/brand/logo-white.svg" alt="Purvank home"></a><div class="r">${bell}<button data-menu aria-label="Menu">${icon('menu', 22)}</button></div></div>
+    <nav class="side" aria-label="Main"><a href="/" style="padding:0;background:none"><img src="/brand/logo-white.svg" alt="Purvank home"></a>${nav.map((n) => (n ? `<a href="${n[0]}"${cur(n[0])}>${icon(n[2])}${n[1]}${n[3] ? `<span class="dot">${n[3]}</span>` : ''}</a>` : '<hr>')).join('')}<span class="gap"></span><button data-update>${icon('refresh')}Check for updates</button><button data-logout>${icon('out')}Sign out</button></nav>
+    <main>${html}</main>${tabs ? `<nav class="tabs" aria-label="Quick links">${tabs.map(([h, t, i]) => `<a href="${h}"${cur(h)}>${icon(i, 22)}${t}</a>`).join('')}<button data-menu>${icon('more', 22)}More</button></nav>` : ''}</div>`;
+}

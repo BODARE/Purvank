@@ -43,23 +43,24 @@ export async function examPage(id) {
   const canFull = () => document.documentElement.requestFullscreen && document.fullscreenEnabled;
   const full = () => canFull() && document.documentElement.requestFullscreen().catch(() => {});
 
+  const has = (q) => q.a !== null && q.a !== '' && !(Array.isArray(q.a) && !q.a.length);
   function frame() {
-    const mark = `<svg xmlns="http://www.w3.org/2000/svg" width="260" height="150"><text x="10" y="110" transform="rotate(-24 100 80)" font-family="sans-serif" font-size="17">${esc(d.name)} ${esc(d.roll)}</text></svg>`;
+    const mark = `<svg xmlns="http://www.w3.org/2000/svg" width="270" height="160"><text x="10" y="115" transform="rotate(-24 100 80)" font-family="sans-serif" font-size="17">${esc(d.name)} ${esc(d.roll)}</text></svg>`; const subs = [...new Set(d.questions.map((q) => q.subject))];
     root.innerHTML = `<div class="xtop"><b>${esc(d.title)}</b><span class="small">Roll ${esc(d.roll)}</span><span class="small" id="sync" role="status"></span><span class="clock" id="clock" role="timer" aria-label="Time left"></span></div>
-      <div class="xmain"><section class="xq"><div class="wm"></div><div id="q"></div></section>
-      <aside class="xside" id="side"><button class="btn sm palbtn" data-close style="margin-bottom:14px">Back to question</button>
+      <div class="xmain"><section class="xq">${subs.length > 1 ? `<div class="xsub" id="subs">${subs.map((x) => `<button data-sub="${esc(x)}">${esc(x)}</button>`).join('')}</div>` : ''}<div class="wm"></div><div class="in" id="q"></div></section>
+      <aside class="xside" id="side"><button class="btn sm palbtn" data-close style="margin-bottom:16px">Back to question</button>
       ${d.sections.length > 1 ? `<p class="small"><b>Section ${d.section + 1} of ${d.sections.length}: ${esc(d.sections[d.section].name)}</b><br>You cannot return to a finished section.</p>` : ''}
-      <div id="ghost"></div><div id="pal"></div><p class="small muted">Filled: answered. Dark ring: seen, not answered. Yellow dot: marked for review.</p>
-      <button class="btn main" id="finish" style="width:100%">${d.section < d.sections.length - 1 ? 'Finish section' : 'Submit exam'}</button></aside></div>
-      <div class="xbar"><button class="btn" id="prev">Previous</button><button class="btn" id="mark"></button><button class="btn" id="clear">Clear</button><button class="btn palbtn" id="pals">All</button><span class="sp"></span><button class="btn ink" id="next">Next</button></div>`;
+      <div id="ghost"></div><div class="key" id="key"></div><div id="pal"></div><button class="btn ink wide" id="finish">${d.section < d.sections.length - 1 ? 'Finish section' : 'Submit exam'}</button></aside></div>
+      <div class="xbar"><button class="btn" id="prev">Previous</button><button class="btn rev" id="mark">Review</button><button class="btn" id="clear">Clear</button><button class="btn palbtn" id="pals">All</button><span class="sp"></span><button class="btn main next" id="next">Save and next</button></div>`;
     $('.wm').style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(mark)}")`;
-    $('#prev').onclick = () => jump(i - 1); $('#next').onclick = () => (i < d.questions.length - 1 ? jump(i + 1) : $('#side').classList.add('open'));
+    $('#prev').onclick = () => jump(i - 1); $('#next').onclick = () => { save(); if (i < d.questions.length - 1) jump(i + 1); else { $('#side').classList.add('open'); toast('That was the last question. Check your answers, then submit.'); } };
     $('#mark').onclick = () => { const q = d.questions[i]; q.m = !q.m; touch(q); draw(); };
     $('#clear').onclick = () => { const q = d.questions[i]; q.a = null; q.c = null; touch(q); draw(); };
     $('#pals').onclick = () => $('#side').classList.add('open'); $('[data-close]').onclick = () => $('#side').classList.remove('open');
+    if ($('#subs')) $('#subs').onclick = (e) => { const b = e.target.closest('[data-sub]'); if (b) jump(d.questions.findIndex((q) => q.subject === b.dataset.sub)); };
     $('#pal').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) { $('#side').classList.remove('open'); jump(+b.dataset.i); } };
     $('#finish').onclick = () => {
-      const blank = d.questions.filter((q) => q.a === null).length; const last = d.section === d.sections.length - 1;
+      const blank = d.questions.filter((q) => !has(q)).length; const last = d.section === d.sections.length - 1;
       if (ask(`${last ? 'Submit your exam' : 'Finish this section'}? ${blank ? `${blank} question${blank > 1 ? 's are' : ' is'} not answered. ` : ''}You cannot come back${last ? '.' : ' to it.'}`)) finish();
     };
   }
@@ -72,22 +73,25 @@ export async function examPage(id) {
   function jump(n) { if (n < 0 || n >= d.questions.length) return; count(); i = n; const q = d.questions[i]; q.v = true; touch(q, 2500); draw(); $('.xq').scrollIntoView({ block: 'start' }); $('#qh').focus({ preventScroll: true }); }
   function count() { const now = Date.now(); const s = Math.min(5, (now - tickAt) / 1000); tickAt = now; if (d) d.questions[i].t += s; }
   function draw() {
-    const q = d.questions[i];
-    $('#q').innerHTML = `<div class="row between"><h2 id="qh" tabindex="-1" style="outline:0">Question ${i + 1} <span class="muted small">of ${d.questions.length}</span></h2><span class="small muted">${esc(q.subject)} · +${q.marks}${d.negative ? ` / −${q.marks * d.negative}` : ''}</span></div>
-      <div class="qbody pre">${rich(q.body)}</div>${q.image ? `<img class="qimg" src="/api/images/${q.image}" alt="Figure for question ${i + 1}">` : ''}
-      <div role="radiogroup" aria-labelledby="qh">${q.options.map((o, k) => `<label class="opt"><input type="radio" name="o" value="${k}"${q.a === k ? ' checked' : ''}><b>${'ABCD'[k]}</b><span>${rich(o)}</span></label>`).join('')}</div>
-      <div style="margin-top:20px${q.a === null ? ';visibility:hidden' : ''}" id="conf"><p class="label">How sure are you?</p><div class="seg" role="radiogroup" aria-label="How sure are you?">${Object.entries(CONF).map(([k, v]) => `<label><input type="radio" name="c" value="${k}"${q.c === k ? ' checked' : ''}>${v}</label>`).join('')}</div><p class="small muted" style="margin-top:6px">This does not change your marks. It shows in your report where you were guessing.</p></div>`;
-    $$('[name=o]').forEach((x) => { x.onchange = () => { q.a = +x.value; q.f ??= Math.round(elapsed()); $('#conf').style.visibility = 'visible'; touch(q); palette(); }; });
+    const q = d.questions[i]; const many = q.type === 'multiple';
+    const answer = q.type === 'numeric' ? `<label for="nv">Your answer<span class="hint">Type a number. Use a minus sign or a decimal point if you need one.</span></label><input id="nv" inputmode="decimal" autocomplete="off" maxlength="16" style="max-width:240px;font-size:1.3rem" value="${esc(q.a ?? '')}">`
+      : `<div role="${many ? 'group' : 'radiogroup'}" aria-labelledby="qh">${q.options.map((o, k) => `<label class="opt"><input type="${many ? 'checkbox' : 'radio'}" name="o" value="${k}"${(many ? (q.a || []).includes(k) : q.a === k) ? ' checked' : ''}><b>${'ABCD'[k]}</b><span>${rich(o)}</span></label>`).join('')}</div>`;
+    $('#q').innerHTML = `<div class="row between" style="margin-bottom:14px"><h2 id="qh" tabindex="-1" style="outline:0;margin:0">Question ${i + 1} <span class="muted small">of ${d.questions.length}</span></h2><span class="row small" style="gap:8px"><span class="tag ok">+${q.marks}</span>${d.negative ? `<span class="tag bad">−${Math.round(q.marks * d.negative * 100) / 100}</span>` : ''}${many ? '<span class="tag blue">One or more correct</span>' : q.type === 'numeric' ? '<span class="tag blue">Number answer</span>' : ''}</span></div>
+      <div class="qbody pre">${rich(q.body)}</div>${q.image ? `<img class="qimg" src="/api/images/${q.image}" alt="Figure for question ${i + 1}">` : ''}${answer}
+      <div style="margin-top:22px${has(q) ? '' : ';visibility:hidden'}" id="conf"><p class="label">How sure are you?</p><div class="seg" role="radiogroup" aria-label="How sure are you?">${Object.entries(CONF).map(([k, v]) => `<label><input type="radio" name="c" value="${k}"${q.c === k ? ' checked' : ''}>${v}</label>`).join('')}</div><p class="small muted" style="margin-top:8px">This does not change your marks. Your report uses it to show where you were guessing.</p></div>`;
+    const answered = () => { if (has(q)) q.f ??= Math.round(elapsed()); $('#conf').style.visibility = has(q) ? 'visible' : 'hidden'; touch(q); palette(); };
+    $$('[name=o]').forEach((x) => { x.onchange = () => { q.a = many ? $$('[name=o]:checked').map((y) => +y.value) : +x.value; if (many && !q.a.length) q.a = null; answered(); }; });
+    if ($('#nv')) $('#nv').oninput = (e) => { const v = e.target.value.replace(/[^0-9.\-]/g, '').replace(/(?!^)-/g, ''); if (v !== e.target.value) e.target.value = v; q.a = v === '' ? null : v; answered(); };
     $$('[name=c]').forEach((x) => { x.onchange = () => { q.c = x.value; touch(q); }; });
-    $('#prev').disabled = i === 0; $('#mark').textContent = q.m ? 'Unmark' : 'Mark'; $('#next').textContent = i === d.questions.length - 1 ? 'Review' : 'Next'; palette();
+    $('#prev').disabled = i === 0; $('#mark').textContent = q.m ? 'Marked' : 'Review'; $('#mark').classList.toggle('on', q.m); $('#mark').setAttribute('aria-pressed', q.m); $$('[data-sub]').forEach((b) => (b.dataset.sub === q.subject ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current'))); palette();
   }
   function palette() {
-    let last = ''; let h = '';
-    d.questions.forEach((q, k) => { if (q.subject !== last) { h += `${last ? '</div>' : ''}<p class="label small">${esc(q.subject)}</p><div class="pal">`; last = q.subject; } h += `<button data-i="${k}" class="${q.a !== null ? 'done' : q.v ? 'seen' : ''}${q.m ? ' mark' : ''}"${k === i ? ' aria-current="true"' : ''} aria-label="Question ${k + 1}, ${q.a !== null ? 'answered' : 'not answered'}${q.m ? ', marked' : ''}">${k + 1}</button>`; });
-    $('#pal').innerHTML = `${h}</div>`;
+    let last = ''; let h = ''; const n = { d: 0, s: 0, m: 0, v: 0 };
+    d.questions.forEach((q, k) => { const done = has(q); if (q.m) n.m++; else if (done) n.d++; else if (q.v) n.s++; else n.v++; if (q.subject !== last) { h += `${last ? '</div>' : ''}<p class="label small">${esc(q.subject)}</p><div class="pal">`; last = q.subject; } h += `<button data-i="${k}" class="${q.m ? 'mark ' : ''}${done ? 'done' : q.v && !q.m ? 'seen' : ''}"${k === i ? ' aria-current="true"' : ''} aria-label="Question ${k + 1}, ${done ? 'answered' : q.v ? 'not answered' : 'not visited'}${q.m ? ', marked for review' : ''}">${k + 1}</button>`; });
+    $('#pal').innerHTML = `${h}</div>`; $('#key').innerHTML = `<span><i class="d">${n.d}</i>Answered</span><span><i class="s">${n.s}</i>Not answered</span><span><i class="m">${n.m}</i>For review</span><span><i>${n.v}</i>Not visited</span>`;
   }
   function ghost() {
-    if (!d.ghost) return; const now = elapsed(); const g = d.ghost.filter((s) => s <= now).length; const me = d.answeredBefore + d.questions.filter((q) => q.a !== null).length;
+    if (!d.ghost) return; const now = elapsed(); const g = d.ghost.filter((s) => s <= now).length; const me = d.answeredBefore + d.questions.filter(has).length;
     const h = `<div class="note small"><b>You: ${me} answered. Last time: ${g}.</b><br>${me > g ? 'You are ahead of your last attempt.' : me < g ? 'Your last attempt was quicker here.' : 'Level with your last attempt.'}</div>`; if ($('#ghost').innerHTML !== h) $('#ghost').innerHTML = h;
   }
   const clock = setInterval(() => {
