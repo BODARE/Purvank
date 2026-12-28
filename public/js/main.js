@@ -154,7 +154,7 @@ async function cap() {
   }; draw();
 }
 
-export const passwordCard = () => `<form id="pw" class="card fields"><h2 style="margin:0">Change password</h2><div class="fields two"><div><label for="cp">Current password</label><input id="cp" name="current" type="password" required autocomplete="current-password"></div><div><label for="np">New password<span class="hint" style="display:inline"> (8 or more characters)</span></label><input id="np" name="next" type="password" minlength="8" required autocomplete="new-password"></div></div><p class="err" role="alert"></p><div><button class="btn ink">Change password</button></div></form>`;
+export const passwordCard = () => `<form id="pw" class="card fields"><h2 style="margin:0">${state.user.must_change ? 'New password' : 'Change password'}</h2><div class="fields two">${state.user.must_change ? '' : '<div><label for="cp">Current password</label><input id="cp" name="current" type="password" required autocomplete="current-password"></div>'}<div><label for="np">New password<span class="hint" style="display:inline"> (8 or more characters)</span></label><input id="np" name="next" type="password" minlength="8" required autocomplete="new-password"></div></div><p class="err" role="alert"></p><div><button class="btn ink">Change password</button></div></form>`;
 export const bindPassword = () => onForm('#pw', async (v, f) => { await post('/password', v); f.reset(); toast('Password changed. Other devices were signed out.'); const was = state.user.must_change; state.user.must_change = false; if (was) go(home(state.user), true); });
 function profile() {
   setTitle('Profile'); const u = state.user;

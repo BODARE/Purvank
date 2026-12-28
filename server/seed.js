@@ -1,4 +1,5 @@
 // First-run content: exam patterns, a small original question bank, one free diagnostic and sample cutoffs.
+import { createHash } from 'node:crypto';
 import { q, one, tx } from './db.js';
 import { hashPassword } from './auth.js';
 import { fingerprint } from './importer.js';
@@ -78,6 +79,20 @@ export async function seed() {
   if (!(await one(`SELECT 1 FROM users WHERE role='admin'`))) {
     if (!process.env.ADMIN_PASSWORD) throw new Error('Set ADMIN_PASSWORD before the first start.');
     await q(`INSERT INTO users(role,name,email,pass,must_change) VALUES('admin','Administrator',$1,$2,$3)`, [email, await hashPassword(process.env.ADMIN_PASSWORD), process.env.NODE_ENV === 'production']);
+  }
+  // Locked out? Set ADMIN_RESET to any new word: the ADMIN_EMAIL account goes back to ADMIN_PASSWORD, once per word.
+  const word = process.env.ADMIN_RESET?.trim();
+  if (word && process.env.ADMIN_PASSWORD) {
+    const mark = createHash('sha256').update(word).digest('hex').slice(0, 16);
+    if (!(await one(`SELECT 1 FROM audit WHERE action='Admin password reset from server settings' AND detail=$1`, [mark]))) {
+      const pass = await hashPassword(process.env.ADMIN_PASSWORD);
+      await tx(async (t) => {
+        const [u] = await t(`UPDATE users SET pass=$2,must_change=true,totp_on=false,totp_secret=NULL,active=true WHERE email=$1 AND role='admin' RETURNING id`, [email, pass]);
+        if (!u) { console.log('ADMIN_RESET: no admin account uses ADMIN_EMAIL'); return; }
+        await t('DELETE FROM sessions WHERE user_id=$1', [u.id]); await t(`INSERT INTO audit(user_id,action,detail) VALUES($1,'Admin password reset from server settings',$2)`, [u.id, mark]);
+        console.log('ADMIN_RESET: admin password was reset');
+      });
+    }
   }
   if (await one('SELECT 1 FROM exams')) return;
   await tx(async (t) => {

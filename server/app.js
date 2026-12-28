@@ -98,8 +98,9 @@ export function createApp() {
   api.post('/logout', async (req, res) => { await A.endSession(req, res); res.json({ ok: true }); });
   api.post('/password', lim(20, 15), async (req, res) => {
     if (!req.user) throw new Oops(401, 'Please sign in again.');
-    if (!(await A.checkPassword(String(req.body.current || ''), req.user.pass))) throw bad('Your current password is not right.');
-    const next = password(req.body.next); if (next === req.body.current) throw bad('Choose a different password.');
+    // Someone using a temporary password has just signed in with it, so it is not asked for twice.
+    if (!req.user.must_change && !(await A.checkPassword(String(req.body.current || ''), req.user.pass))) throw bad('Your current password is not right.');
+    const next = password(req.body.next); if (await A.checkPassword(next, req.user.pass)) throw bad('Choose a password different from the one you have now.');
     await q('UPDATE users SET pass=$2,must_change=false WHERE id=$1', [req.user.id, await A.hashPassword(next)]); await q('DELETE FROM sessions WHERE user_id=$1 AND id<>$2', [req.user.id, req.sid]); res.json({ ok: true });
   });
 

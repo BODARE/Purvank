@@ -31,6 +31,7 @@ Free plans are for trials. The web service sleeps after 15 idle minutes and take
 |---|---|
 | `DATABASE_URL` | Postgres address. Required online |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | First admin account, used only when no admin exists |
+| `ADMIN_RESET` | Only if you are locked out: any new word resets the `ADMIN_EMAIL` account to `ADMIN_PASSWORD`, once |
 | `CONTACT_EMAIL` | Shown on the privacy and sign-in pages |
 
 ## Not included yet
