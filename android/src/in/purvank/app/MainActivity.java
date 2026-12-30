@@ -26,14 +26,14 @@ public class MainActivity extends Activity {
     private static final String HOST = "purvank.onrender.com";
     private static final String HOME = "https://" + HOST + "/";
     private static final int PICK = 7;
-    private static final String OFFLINE = "<!doctype html><meta name=viewport content='width=device-width'><body style='font-family:sans-serif;background:#17203D;color:#fff;text-align:center;padding:28vh 24px'><h2>No connection</h2><p>Check your internet, then try again. Answers you gave in an exam are kept on this phone.</p><p><a href='" + HOME + "home' style='display:inline-block;background:#D02553;color:#fff;padding:14px 28px;border-radius:10px;text-decoration:none'>Try again</a></p>";
+    private static final String OFFLINE = "<!doctype html><meta name=viewport content='width=device-width'><body style='font-family:sans-serif;background:#0C3B2E;color:#fff;text-align:center;padding:28vh 24px'><h2>No connection</h2><p>Check your internet, then try again. Answers you gave in an exam are kept on this phone.</p><p><a href='" + HOME + "home' style='display:inline-block;background:#FFD93B;color:#0F2820;padding:14px 28px;border-radius:10px;text-decoration:none'>Try again</a></p>";
     private WebView web;
     private ValueCallback<Uri[]> picking;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         web = new WebView(this);
-        web.setBackgroundColor(0xFFF5F7FC);
+        web.setBackgroundColor(0xFFF2F8F4);
         setContentView(web);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -42,7 +42,7 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " PurvankApp/1");
+        s.setUserAgentString(s.getUserAgentString() + " PurvankApp/2");
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
 
         web.setWebViewClient(new WebViewClient() {

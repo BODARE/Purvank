@@ -12,11 +12,11 @@ def text(f,s,x,y,size):
     for c in s:
         g=cm[ord(c)]; p=SVGPathPen(gs,ntos=lambda v:('%.2f'%v).rstrip('0').rstrip('.')); gs[g].draw(TransformPen(p,(k,0,0,-k,x,y))); out+=p.getCommands(); x+=gs[g].width*k
     return out,x
-INK,ROSE,WHITE='#17203D','#E0315F','#FFFFFF'
-BLUE='#2F6BFF'
+INK,ROSE,WHITE='#0C3B2E','#FF3D7F','#FFFFFF'
+ORBIT='#1DBF86'
 # Mark on a 100x100 grid: a P rising from an open book (study). Its bowl is an orbit with a gap and a satellite (future);
 # the filled centre is an OMR bubble and the rising sun (purva = east, before).
-def mark(c,dot,i='g'): return (f'<defs><linearGradient id="{i}" x1="36" y1="60" x2="92" y2="8" gradientUnits="userSpaceOnUse"><stop offset=".12" stop-color="{c}"/><stop offset="1" stop-color="{BLUE if c==INK else "#6FA0FF"}"/></linearGradient></defs>'
+def mark(c,dot,i='g'): return (f'<defs><linearGradient id="{i}" x1="36" y1="60" x2="92" y2="8" gradientUnits="userSpaceOnUse"><stop offset=".12" stop-color="{c}"/><stop offset="1" stop-color="{ORBIT if c==INK else "#FFD93B"}"/></linearGradient></defs>'
   f'<path fill="{c}" d="M30 5h12v69l-6 5-6-5z"/>'
   f'<path fill="none" stroke="url(#{i})" stroke-width="12" d="M41 11H58A21 21 0 0 1 78.4 27M78.4 37A21 21 0 0 1 58 53H41"/>'
   f'<circle cx="79" cy="32" r="4.6" fill="{dot}"/><circle cx="57" cy="32" r="8.6" fill="{dot}"/>'

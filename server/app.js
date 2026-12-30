@@ -34,7 +34,7 @@ const age = (dob) => { const d = new Date(dob), n = new Date(); return n.getFull
 const like = (s) => `%${String(s).slice(0, 80).replace(/[\\%_]/g, '\\$&')}%`;
 const csv = (res, name, rows) => res.set('Content-Type', 'text/csv; charset=utf-8').attachment(name).send(toCsv(rows));
 const xlsx = async (res, name, rows, widths = []) => { // first row is the header; long digit strings such as mobiles stay as text
-  const data = rows.map((r, i) => r.map((v) => (i === 0 ? { value: String(v), fontWeight: 'bold', backgroundColor: '#E8EDFB' } : typeof v === 'number' && Number.isFinite(v) ? { value: v, type: Number } : { value: String(v ?? ''), type: String })));
+  const data = rows.map((r, i) => r.map((v) => (i === 0 ? { value: String(v), fontWeight: 'bold', backgroundColor: '#E6F4EB' } : typeof v === 'number' && Number.isFinite(v) ? { value: v, type: Number } : { value: String(v ?? ''), type: String })));
   const out = await writeXlsx(data, { columns: rows[0].map((_, i) => ({ width: widths[i] || 16 })), stickyRowsCount: 1 }).toBuffer();
   res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').attachment(name).send(out);
 };
@@ -68,7 +68,7 @@ export function createApp() {
   api.get('/boot', async (req, res) => {
     const plans = await P.getPlans();
     res.json({
-      user: me(req.user), apk: 1 /* newest Android app shell: match versionCode and the PurvankApp/N user agent */, subjects: SUBJECTS, contact: process.env.CONTACT_EMAIL || null, mail: mailReady(),
+      user: me(req.user), apk: 2 /* newest Android app shell: match versionCode and the PurvankApp/N user agent */, subjects: SUBJECTS, contact: process.env.CONTACT_EMAIL || null, mail: mailReady(),
       plans: { on: plans.on, exam: plans.exam, all: plans.all, daily: plans.daily }, unread: req.user?.role === 'student' ? (await one('SELECT count(*)::int n FROM notices WHERE user_id=$1 AND read_at IS NULL', [req.user.id])).n : 0,
       exams: (await q('SELECT id,code,name,category,sections,negative FROM exams WHERE active ORDER BY id')).map((e) => ({ ...e, minutes: E.minutesOf(e), questions: E.countOf(e), marks: E.marksOf(e) })),
     });
