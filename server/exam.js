@@ -4,6 +4,7 @@ import { q, one, tx } from './db.js';
 import { Oops, bad } from './auth.js';
 import { mark, isAnswered } from './scoring.js';
 import { access, covers, needPass } from './plans.js';
+import { getSpeed, records, keep } from './speed.js';
 
 const GRACE = 20; // seconds allowed for answers saved offline to arrive after a section ends
 export const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -39,7 +40,7 @@ export async function build(run, sections, examId, userId) {
 }
 
 const flat = (a) => a.layout.flat();
-async function attemptQuestions(run, a, paperId) {
+export async function attemptQuestions(run, a, paperId) {
   const items = flat(a); const by = new Map((await run('SELECT id,subject,chapter,qtype,answer,key FROM questions WHERE id=ANY($1::int[])', [items.map((x) => x.q)])).map((x) => [x.id, x]));
   const old = items.some((x) => x.m === undefined) ? new Map((await run('SELECT question_id,marks FROM paper_questions WHERE paper_id=$1', [paperId])).map((x) => [x.question_id, x.marks])) : null;
   return items.filter((x) => by.has(x.q)).map((x) => ({ ...by.get(x.q), marks: x.m ?? old.get(x.q) }));
@@ -54,8 +55,8 @@ export async function canSee(user, paperId) {
 
 async function finalize(t, a, paper, auto) {
   const r = mark(await attemptQuestions(t, a, paper.id), a.answers, paper.negative);
-  await t(`UPDATE attempts SET submitted_at=COALESCE(submitted_at,now()),auto=$2,score=$3,max=$4,correct=$5,wrong=$6,skipped=$7,report=$8 WHERE id=$1`,
-    [a.id, auto, r.score, r.max, r.correct, r.wrong, r.skipped, JSON.stringify(r.report)]);
+  await t(`UPDATE attempts SET submitted_at=COALESCE(submitted_at,now()),auto=$2,score=$3,max=$4,correct=$5,wrong=$6,skipped=$7,report=$8,speed=$9 WHERE id=$1`,
+    [a.id, auto, r.score, r.max, r.correct, r.wrong, r.skipped, JSON.stringify(r.report), r.speed]);
 }
 
 /** Moves an attempt forward in time: closes sections whose time is over and submits when the last one ends. */
@@ -112,11 +113,12 @@ export async function view(user, id, finishSection) {
   const qs = new Map((await q('SELECT id,subject,body,options,image_id,qtype FROM questions WHERE id=ANY($1::int[])', [layout.map((x) => x.q)])).map((x) => [x.id, x]));
   const marks = new Map((await q('SELECT question_id,marks FROM paper_questions WHERE paper_id=$1', [paper.id])).map((x) => [x.question_id, x.marks]));
   const ghost = await one(`SELECT a.report->'pace' pace FROM attempts a JOIN papers p ON p.id=a.paper_id WHERE a.user_id=$1 AND a.submitted_at IS NOT NULL AND p.exam_id=$2 AND a.id<>$3 AND a.section=$4 ORDER BY (a.paper_id=$5) DESC, a.submitted_at DESC LIMIT 1`, [user.id, paper.exam_id, id, paper.sections.length - 1, paper.id]);
+  await q('UPDATE attempts SET seen_at=now() WHERE id=$1', [id]);
   const before = paper.sections.slice(0, a.section).reduce((n, s) => n + s.minutes * 60, 0);
   return {
     id: a.id, title: paper.title, roll: a.roll, seat: a.seat, name: user.name, negative: paper.negative,
     section: a.section, sections: paper.sections.map((s) => ({ name: s.name, minutes: s.minutes })),
-    left: Math.max(0, Math.round(paper.sections[a.section].minutes * 60 - secs(a.section_started_at))), elapsedBase: before,
+    left: Math.max(0, Math.round(paper.sections[a.section].minutes * 60 - secs(a.section_started_at))), elapsedBase: before, since: new Date(a.section_started_at) - new Date(a.started_at), steps: records(user, await getSpeed()),
     ghost: ghost?.pace?.length ? ghost.pace : null, answeredBefore: a.layout.slice(0, a.section).flat().filter((x) => isAnswered(a.answers[x.q])).length,
     questions: layout.map(({ q: qid, o, m }) => {
       const x = qs.get(qid); const r = a.answers[qid] || {}; const back = !isAnswered(r) ? null : x.qtype === 'numeric' ? r.a : x.qtype === 'multiple' ? r.a.map((i) => o.indexOf(i)).sort() : o.indexOf(r.a);
@@ -125,7 +127,7 @@ export async function view(user, id, finishSection) {
   };
 }
 
-export async function save(user, id, items) {
+export async function save(user, id, items, { now, log } = {}) {
   await own(user, id);
   if (!items || typeof items !== 'object' || Object.keys(items).length > 250) throw bad('Nothing to save.');
   return tx(async (t) => {
@@ -134,14 +136,20 @@ export async function save(user, id, items) {
     const map = new Map(a.layout[a.section].map((x) => [String(x.q), x.o])); const answers = { ...a.answers };
     const types = new Map((await t('SELECT id,qtype FROM questions WHERE id=ANY($1::int[])', [[...map.keys()].map(Number)])).map((x) => [String(x.id), x.qtype]));
     const limit = minutesOf(paper) * 60; let stale = false; const ok = (o, x) => Number.isInteger(x) && x >= 0 && x < o.length;
+    const read = (qid, v) => { // the student's shuffled choice, as stored
+      const o = map.get(String(qid)); const type = types.get(String(qid)); if (!o) return null;
+      if (type === 'numeric') { const s = String(v ?? '').trim(); return s !== '' && s.length < 20 && Number.isFinite(Number(s)) ? Number(s) : null; }
+      if (type === 'multiple') { const l = Array.isArray(v) ? [...new Set(v.filter((x) => ok(o, x)).map((x) => o[x]))].sort() : []; return l.length ? l : null; }
+      return ok(o, v) ? o[v] : null;
+    };
     for (const [qid, r] of Object.entries(items)) {
       const o = map.get(qid); if (!o || !r) { stale = true; continue; } // belongs to a closed section
-      const type = types.get(qid); let ans = null;
-      if (type === 'numeric') { const s = String(r.a ?? '').trim(); if (s !== '' && s.length < 20 && Number.isFinite(Number(s))) ans = Number(s); } else if (type === 'multiple') { const l = Array.isArray(r.a) ? [...new Set(r.a.filter((x) => ok(o, x)).map((x) => o[x]))].sort() : []; ans = l.length ? l : null; } else if (ok(o, r.a)) ans = o[r.a];
+      const ans = read(qid, r.a);
       const num = (x) => Math.max(0, Math.min(limit, Math.round(Number(x) || 0)));
       answers[qid] = { a: ans, c: ans !== null && ['sure', 'unsure', 'guess'].includes(r.c) ? r.c : null, t: num(r.t), v: !!r.v, m: !!r.m, f: Number.isFinite(r.f) ? num(r.f) : undefined };
     }
-    await t('UPDATE attempts SET answers=$2 WHERE id=$1', [id, JSON.stringify(answers)]);
+    await t('UPDATE attempts SET answers=$2,seen_at=now(),cur=COALESCE($3,cur) WHERE id=$1', [id, JSON.stringify(answers), map.has(String(now)) ? Number(now) : null]);
+    if (log?.length && records(user, await getSpeed(t))) await keep(t, a, log, read);
     return { saved: true, section: a.section, stale, left: Math.max(0, Math.round(paper.sections[a.section].minutes * 60 - secs(a.section_started_at))) };
   });
 }
@@ -170,7 +178,7 @@ export async function report(id, viewer) {
   const { rows, pace: _pace, chapters, ...rep } = a.report;
   return {
     submitted: true, id: a.id, paper_id: a.paper_id, exam_id: a.exam_id, title: a.title, exam: a.exam, student: a.student, roll: a.roll, number: a.number, auto: a.auto, exits: a.exits, submitted_at: a.submitted_at,
-    taken: Math.min(a.taken, minutesOf(a) * 60), negative: a.negative, score: a.score, max: a.max, correct: a.correct, wrong: a.wrong, skipped: a.skipped, ...rep, chapters: full ? chapters : null, locked: !full,
+    taken: Math.min(a.taken, minutesOf(a) * 60), negative: a.negative, speed: !student || (await getSpeed()).show, score: a.score, max: a.max, correct: a.correct, wrong: a.wrong, skipped: a.skipped, ...rep, chapters: full ? chapters : null, locked: !full,
     strip: rows.map((x) => (x.right ? 'r' : x.leak === 'time' ? 't' : x.a === null ? 's' : 'w')).join(''), questions, solutions_at: open ? null : a.ends_at,
     rank: a.number === 1 ? r.above + 1 : null, of: r.n, percentile: a.number === 1 && r.n >= 30 ? Math.round((r.upto / r.n) * 10000) / 100 : null, history,
   };
@@ -178,11 +186,11 @@ export async function report(id, viewer) {
 
 /** Everything the student's Performance page needs for one exam. */
 export async function performance(user, examId) {
-  const l = await q(`SELECT a.id,p.title,a.score,a.max,a.correct,a.wrong,a.submitted_at,a.report->'subjects' subjects,a.report->'chapters' chapters,a.report->'leaks' leaks FROM attempts a JOIN papers p ON p.id=a.paper_id
+  const l = await q(`SELECT a.id,p.title,a.score,a.max,a.correct,a.wrong,a.submitted_at,a.speed,a.report->'subjects' subjects,a.report->'chapters' chapters,a.report->'leaks' leaks FROM attempts a JOIN papers p ON p.id=a.paper_id
     WHERE a.user_id=$1 AND p.exam_id=$2 AND a.submitted_at IS NOT NULL AND (p.solutions<>'declared' OR p.declared_at IS NOT NULL) ORDER BY a.submitted_at DESC LIMIT 30`, [user.id, examId]);
   const add = (field, key) => { const m = new Map(); for (const a of l) for (const x of a[field] || []) { const k = key(x); const o = m.get(k) || { subject: x.subject, chapter: x.chapter, total: 0, right: 0, lost: 0 }; o.total += x.total; o.right += x.right; o.lost += x.lost || 0; m.set(k, o); } return [...m.values()].map((o) => ({ ...o, accuracy: Math.round(100 * o.right / o.total) })); };
   const leaks = {}; for (const a of l) for (const [k, v] of Object.entries(a.leaks || {})) leaks[k] = Math.round(((leaks[k] || 0) + v.marks) * 100) / 100;
-  const full = covers(await access(user), examId);
+  const full = covers(await access(user), examId); const { show } = await getSpeed(); if (!show) for (const a of l) delete a.speed;
   return { trend: l.map(({ subjects: _s, chapters: _c, leaks: _l, ...x }) => x).reverse(), subjects: add('subjects', (x) => x.subject), chapters: full ? add('chapters', (x) => `${x.subject}|${x.chapter}`).sort((a, b) => a.accuracy - b.accuracy || b.lost - a.lost) : null, leaks, locked: !full };
 }
 

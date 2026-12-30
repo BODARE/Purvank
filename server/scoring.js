@@ -40,9 +40,10 @@ export function mark(questions, answers, negative) {
     rows.push({ id: it.id, a: answered ? r.a : null, c: r.c || null, t: r.t || 0, right, leak, got: round(got) });
   }
   for (const k of LEAKS) leaks[k].marks = round(leaks[k].marks);
+  const timed = rows.filter((r) => r.a !== null && r.t > 0); // average seconds for an answered question
   const tidy = (o) => ({ ...o, ...('lost' in o ? { lost: round(o.lost) } : { score: round(o.score) }) });
   return {
-    score: round(score), max: round(max), correct, wrong, skipped,
+    score: round(score), max: round(max), correct, wrong, skipped, speed: timed.length ? round(timed.reduce((n, r) => n + r.t, 0) / timed.length) : null,
     report: {
       leaks, conf, rows,
       chapters: [...chapters.values()].map(tidy).sort((a, b) => b.lost - a.lost || a.chapter.localeCompare(b.chapter)),
