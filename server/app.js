@@ -66,6 +66,7 @@ export function createApp() {
     id: u.id, role: u.role, name: u.name, email: u.email, mobile: u.mobile, exam_id: u.exam_id, class_level: u.class_level, district: u.district, consent: u.consent, parent_name: u.parent_name,
     consent_token: u.consent !== 'ok' ? u.consent_token : null, email_ok: u.email_ok, address: u.address, share_college: u.share_college, college_id: u.college_id, must_change: u.must_change, totp_on: u.totp_on,
   } : null);
+  api.get('/app-qr', async (req, res) => res.type('svg').set('Cache-Control', 'public, max-age=3600').send(await QRCode.toString(`${req.protocol}://${req.get('host')}/app`, { type: 'svg', margin: 1 })));
   api.get('/boot', async (req, res) => {
     const plans = await P.getPlans();
     res.json({
