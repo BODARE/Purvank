@@ -23,4 +23,7 @@ export async function useCode(userId, purpose, code) {
   if (!c || c.hash !== hash(userId, purpose, String(code || '').trim())) throw bad('That code is not right or has expired. Ask for a new one.');
   await q('DELETE FROM codes WHERE user_id=$1 AND purpose=$2', [userId, purpose]);
 }
-export const emailTaken = (email, id) => one('SELECT 1 FROM users WHERE email=$1 AND id<>$2', [email, id]);
+/** One inbox, one account: a+b@x.com is a@x.com, and Gmail also ignores dots. */
+export const inbox = (email) => { const [name, host] = String(email).toLowerCase().split('@'); const g = /^(gmail|googlemail)\.com$/.test(host); const n = name.split('+')[0]; return `${g ? n.replaceAll('.', '') : n}@${g ? 'gmail.com' : host}`; };
+const INBOX = `(CASE WHEN split_part(email,'@',2) IN ('gmail.com','googlemail.com') THEN replace(split_part(split_part(email,'@',1),'+',1),'.','')||'@gmail.com' ELSE split_part(split_part(email,'@',1),'+',1)||'@'||split_part(email,'@',2) END)`;
+export const emailTaken = (email, id = 0) => one(`SELECT 1 FROM users WHERE email IS NOT NULL AND ${INBOX}=$1 AND id<>$2`, [inbox(email), id]);

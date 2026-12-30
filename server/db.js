@@ -112,6 +112,7 @@ ALTER TABLE attempts ADD COLUMN IF NOT EXISTS cur INT;
 UPDATE attempts a SET speed=(SELECT avg((r->>'t')::numeric) FROM jsonb_array_elements(a.report->'rows') r WHERE r->>'a' IS NOT NULL AND (r->>'t')::numeric>0) WHERE speed IS NULL AND submitted_at IS NOT NULL AND report IS NOT NULL;
 CREATE TABLE IF NOT EXISTS track(
   attempt_id INT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE, ms INT NOT NULL, q INT NOT NULL, k TEXT NOT NULL, v JSONB, PRIMARY KEY(attempt_id, ms, q, k));
+CREATE INDEX IF NOT EXISTS users_dob ON users(dob) WHERE role='student';
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value JSONB NOT NULL);
 CREATE TABLE IF NOT EXISTS passes(
   id SERIAL PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE, plan TEXT NOT NULL,
