@@ -9,7 +9,8 @@ export const putPlans = (v) => q(`INSERT INTO settings(key,value) VALUES('plans'
 /** What this student has paid for: all exams, or a list of exam ids. */
 export async function access(user, plans) {
   const p = plans || await getPlans(); if (!p.on) return { all: true, exams: [], free: false };
-  if (user.college_id && await one('SELECT 1 FROM colleges WHERE id=$1 AND active AND pass_until>=CURRENT_DATE', [user.college_id])) return { all: true, exams: [], free: false, college: true };
+  // An institute's subscription covers its students until its last day: all of them, or only those given a seat when seats are limited.
+  if (user.college_id && await one('SELECT 1 FROM colleges WHERE id=$1 AND active AND pass_until>=CURRENT_DATE AND (seats IS NULL OR $2)', [user.college_id, user.seat === true])) return { all: true, exams: [], free: false, college: true };
   const rows = await q(`SELECT plan,exam_id,expires_at FROM passes WHERE user_id=$1 AND status='active' AND expires_at>now()`, [user.id]);
   return { all: rows.some((r) => r.plan === 'all'), exams: rows.filter((r) => r.plan === 'exam').map((r) => r.exam_id), free: !rows.length };
 }

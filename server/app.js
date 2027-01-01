@@ -14,7 +14,8 @@ import writeXlsx from 'write-excel-file/node';
 import { allot, judge } from './scoring.js';
 import * as P from './plans.js';
 import * as S from './speed.js';
-import { mailReady, sendCode, useCode, emailTaken } from './mail.js';
+import { mailReady, sendCode, useCode, emailTaken, sendSignup, useSignup } from './mail.js';
+import * as G from './google.js';
 import { SUBJECTS, TEMPLATE, clean, fingerprint, parseCsv, readUpload, tableToObjects, toCsv } from './importer.js';
 
 const { bad, Oops, need, needConsent, audit } = A;
@@ -59,18 +60,19 @@ export function createApp() {
   // Limits are generous per address because a whole college lab shares one.
   const lim = (max, minutes, keyGenerator) => rateLimit({ windowMs: minutes * 60e3, limit: max, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many tries. Wait a few minutes and try again.' }, ...(keyGenerator && { keyGenerator }) });
   api.use(lim(12000, 5), express.json({ limit: '3mb' }), cookieParser(), A.loadUser);
+  const limMe = (max, minutes) => lim(max, minutes, (req) => `user:${req.user?.id ?? 'none'}`); // per student, because a whole lab can share one address
   const loginLimits = [lim(400, 15), lim(12, 15, (req) => `login:${String(req.body?.login || '').trim().toLowerCase().slice(0, 100)}`)];
 
   /* ---------- public ---------- */
   const me = (u) => (u ? {
     id: u.id, role: u.role, name: u.name, email: u.email, mobile: u.mobile, exam_id: u.exam_id, class_level: u.class_level, district: u.district, consent: u.consent, parent_name: u.parent_name,
-    consent_token: u.consent !== 'ok' ? u.consent_token : null, email_ok: u.email_ok, address: u.address, share_college: u.share_college, college_id: u.college_id, must_change: u.must_change, totp_on: u.totp_on,
+    consent_token: u.consent !== 'ok' ? u.consent_token : null, email_ok: u.email_ok, address: u.address, share_college: u.share_college, college_id: u.college_id, must_change: u.must_change, totp_on: u.totp_on, agreed: !!u.agreed_at || u.role !== 'student', stream: u.stream, google: !!u.google_sub, nopass: u.nopass,
   } : null);
   api.get('/app-qr', async (req, res) => res.type('svg').set('Cache-Control', 'public, max-age=3600').send(await QRCode.toString(`${req.protocol}://${req.get('host')}/app`, { type: 'svg', margin: 1 })));
   api.get('/boot', async (req, res) => {
     const plans = await P.getPlans();
     res.json({
-      user: me(req.user), apk: 3 /* newest Android app shell: match versionCode and the PurvankApp/N user agent */, subjects: SUBJECTS, contact: process.env.CONTACT_EMAIL || null, mail: mailReady(),
+      user: me(req.user), apk: 3 /* newest Android app shell: match versionCode and the PurvankApp/N user agent */, subjects: SUBJECTS, contact: process.env.CONTACT_EMAIL || null, mail: mailReady(), google: G.googleReady(), institute: req.user?.college_id ? (await one('SELECT name FROM colleges WHERE id=$1', [req.user.college_id]))?.name : null,
       plans: { on: plans.on, exam: plans.exam, all: plans.all, daily: plans.daily }, unread: req.user?.role === 'student' ? (await one('SELECT count(*)::int n FROM notices WHERE user_id=$1 AND read_at IS NULL', [req.user.id])).n : 0,
       exams: (await q('SELECT id,code,name,category,sections,negative FROM exams WHERE active ORDER BY id')).map((e) => ({ ...e, minutes: E.minutesOf(e), questions: E.countOf(e), marks: E.marksOf(e) })),
     });
@@ -81,24 +83,46 @@ export function createApp() {
   });
 
   api.post('/register', lim(400, 60), async (req, res) => {
-    const b = req.body; const name = str(b.name, 'your full name', 100, 2); const mob = mobile(b.mobile); const pass = password(b.password);
+    const b = req.body; const name = str(b.name, 'your full name', 100, 2); const mob = mobile(b.mobile); const google = await G.pending(req); const pass = google && !b.password ? A.token(24) : password(b.password);
     const dob = new Date(b.dob); if (Number.isNaN(+dob) || age(dob) < 13 || age(dob) > 80) throw bad('Enter your correct date of birth. You must be at least 13.');
     const exam = await one('SELECT id FROM exams WHERE id=$1 AND active', [id(b.exam_id)]); if (!exam) throw bad('Choose your exam.');
     if (b.agree !== true) throw bad('Read and accept the privacy notice to continue.');
     const minor = age(dob) < 18; let pn = null, pm = null;
     if (minor) { pn = str(b.parent_name, 'your parent or guardian’s name', 100, 2); pm = mobile(b.parent_mobile, 'your parent or guardian’s 10-digit mobile number'); if (pm === mob) throw bad('Your parent’s mobile number must be different from yours.'); }
-    const mail = email(b.email);
+    const mail = google ? google.email : email(b.email);
     if (await one('SELECT 1 FROM users WHERE mobile=$1', [mob])) throw new Oops(409, 'This mobile number is already registered. One person can have one account, so please sign in instead.', { field: 'mobile' });
     if (await emailTaken(mail)) throw new Oops(409, 'This email already has an account. One person can have one account, so please sign in instead.', { field: 'email' });
+    if (!google && mailReady()) { // the email must be proved with a code first
+      if (!b.code) { await sendSignup(mail); return res.json({ need_code: true, email: mail }); }
+      await useSignup(mail, b.code);
+    }
     const college = b.college ? await one('SELECT id FROM colleges WHERE slug=$1 AND active', [String(b.college)]) : null;
     const share = b.share === true && !!college;
     let u; try {
-      u = await one(`INSERT INTO users(role,name,mobile,pass,dob,class_level,exam_id,district,college_id,consent,parent_name,parent_mobile,consent_token,share_college,share_at,email,address)
-        VALUES('student',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
-      [name, mob, await A.hashPassword(pass), b.dob, opt(b.class_level, 30), exam.id, opt(b.district, 80), college?.id ?? null, minor ? 'pending' : 'ok', pn, pm, minor ? A.token(24) : null, share, share ? new Date() : null, mail, opt(b.address, 300)]);
+      u = await one(`INSERT INTO users(role,name,mobile,pass,dob,class_level,exam_id,district,college_id,consent,parent_name,parent_mobile,consent_token,share_college,share_at,email,address,email_ok,agreed_at,stream,google_sub,nopass)
+        VALUES('student',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,now(),$18,$19,$20) RETURNING *`,
+      [name, mob, await A.hashPassword(pass), b.dob, opt(b.class_level, 30), exam.id, opt(b.district, 80), college?.id ?? null, minor ? 'pending' : 'ok', pn, pm, minor ? A.token(24) : null, share, share ? new Date() : null, mail, opt(b.address, 300), !!google || mailReady(), opt(b.stream, 40), google?.sub ?? null, !!google && !b.password]);
     } catch (e) { dup(e, { email: 'That email already has an account. Sign in instead.', mobile: 'This mobile number is already registered. Sign in instead.' }); }
+    if (google) await G.clear(res, google.id); await q('DELETE FROM signups WHERE email=$1', [mail]);
     await A.startSession(req, res, u); res.json({ user: me(u) });
   });
+  // Google sign-in is for students. Staff and institutes keep their password and two-step login.
+  api.get('/google', lim(300, 15), async (req, res) => { if (!G.googleReady()) return res.redirect('/login'); await G.begin(req, res); });
+  api.get('/google/callback', lim(300, 15), async (req, res) => {
+    const g = G.googleReady() ? await G.finish(req).catch((e) => { console.error('google sign-in:', e.message); return null; }) : null; if (!g) return res.redirect('/login?google=failed');
+    const linked = await one('SELECT * FROM users WHERE google_sub=$1', [g.sub]);
+    if (g.user_id) { // a signed-in student is connecting a Google account
+      await G.clear(res, g.id); if (linked && linked.id !== g.user_id) return res.redirect('/profile?google=taken');
+      await q('UPDATE users SET google_sub=$2,email_ok=email_ok OR email=$3 WHERE id=$1', [g.user_id, g.sub, g.email]); return res.redirect('/profile?google=connected');
+    }
+    if (linked) { await G.clear(res, g.id); if (!linked.active || linked.role !== 'student') return res.redirect('/login?google=failed'); await A.startSession(req, res, linked); return res.redirect('/home'); }
+    const same = await one('SELECT * FROM users WHERE email=$1', [g.email]);
+    if (same?.role === 'student' && same.active && same.email_ok && !same.google_sub) { await q('UPDATE users SET google_sub=$2 WHERE id=$1', [same.id, g.sub]); await G.clear(res, g.id); await A.startSession(req, res, same); return res.redirect('/home'); }
+    if (same || await emailTaken(g.email)) { await G.clear(res, g.id); return res.redirect('/login?google=password'); } // an unproved email: its owner signs in once and connects Google in Profile
+    await G.hold(g); res.redirect('/register?google=1');
+  });
+  api.get('/google/pending', async (req, res) => { const g = await G.pending(req); res.json(g ? { email: g.email, name: g.name } : {}); });
+  api.delete('/google/pending', async (req, res) => { await G.clear(res, (await G.pending(req))?.id); res.json({ ok: true }); });
 
   api.post('/login', ...loginLimits, async (req, res) => {
     const login = String(req.body.login || '').trim().toLowerCase(); const pass = String(req.body.password || '');
@@ -114,17 +138,21 @@ export function createApp() {
     await A.startSession(req, res, u); if (u.role !== 'student') await audit(u, 'Signed in'); res.json({ user: me(u) });
   });
   // Email codes: confirm an address, or reset a forgotten password. The reset reply is the same whether or not an account exists.
-  api.post('/email/send', lim(8, 60), async (req, res) => { const u = req.user; if (!u) throw new Oops(401, 'Please sign in again.'); const to = email(req.body.email || u.email); if (await emailTaken(to, u.id)) throw new Oops(409, 'That email already has an account.'); if (to !== u.email) { if (u.role !== 'student') throw bad('Ask an admin to change this email.'); await q('UPDATE users SET email=$2,email_ok=false WHERE id=$1', [u.id, to]); } await sendCode(u, 'email', to); res.json({ ok: true, email: to }); });
-  api.post('/email/confirm', lim(30, 60), async (req, res) => { if (!req.user) throw new Oops(401, 'Please sign in again.'); await useCode(req.user.id, 'email', req.body.code); await q('UPDATE users SET email_ok=true WHERE id=$1', [req.user.id]); res.json({ ok: true }); });
+  api.post('/email/send', limMe(8, 60), async (req, res) => { const u = req.user; if (!u) throw new Oops(401, 'Please sign in again.'); const to = email(req.body.email || u.email); if (await emailTaken(to, u.id)) throw new Oops(409, 'That email already has an account.'); if (to !== u.email) { if (u.role !== 'student') throw bad('Ask an admin to change this email.'); await q('UPDATE users SET email=$2,email_ok=false WHERE id=$1', [u.id, to]); } await sendCode(u, 'email', to); res.json({ ok: true, email: to }); });
+  api.post('/email/confirm', limMe(30, 60), async (req, res) => { if (!req.user) throw new Oops(401, 'Please sign in again.'); await useCode(req.user.id, 'email', req.body.code); await q('UPDATE users SET email_ok=true WHERE id=$1', [req.user.id]); res.json({ ok: true }); });
   api.post('/forgot', lim(100, 60), lim(5, 60, (req) => `forgot:${String(req.body?.login || '').trim().toLowerCase().slice(0, 100)}`), async (req, res) => { if (!mailReady()) throw bad('Password reset by email is not set up yet. Contact the Purvank team.'); const l = String(req.body.login || '').trim().toLowerCase(); const u = l && await one('SELECT * FROM users WHERE active AND (email=$1 OR mobile=$2)', [l, l.replace(/[\s-]/g, '').replace(/^(\+?91|0)(?=\d{10}$)/, '')]); if (u?.email && (u.email_ok || u.role !== 'student')) await sendCode(u, 'reset', u.email).catch((e) => console.error('reset email:', e.message)); res.json({ ok: true }); });
   api.post('/reset', lim(100, 60), lim(10, 60, (req) => `reset:${String(req.body?.login || '').trim().toLowerCase().slice(0, 100)}`), async (req, res) => { const l = String(req.body.login || '').trim().toLowerCase(); const next = password(req.body.next); const u = await one('SELECT id FROM users WHERE active AND (email=$1 OR mobile=$2)', [l, l.replace(/[\s-]/g, '').replace(/^(\+?91|0)(?=\d{10}$)/, '')]); if (!u) throw bad('That code is not right or has expired. Ask for a new one.'); await useCode(u.id, 'reset', req.body.code); await q('UPDATE users SET pass=$2,must_change=false WHERE id=$1', [u.id, await A.hashPassword(next)]); await q('DELETE FROM sessions WHERE user_id=$1', [u.id]); await audit(u, 'Password reset by email code'); res.json({ ok: true }); });
   api.post('/logout', async (req, res) => { await A.endSession(req, res); res.json({ ok: true }); });
-  api.post('/password', lim(20, 15), async (req, res) => {
+  api.post('/password', limMe(20, 15), async (req, res) => {
     if (!req.user) throw new Oops(401, 'Please sign in again.');
     // Someone using a temporary password has just signed in with it, so it is not asked for twice.
-    if (!req.user.must_change && !(await A.checkPassword(String(req.body.current || ''), req.user.pass))) throw bad('Your current password is not right.');
+    if (!req.user.must_change && !req.user.nopass && !(await A.checkPassword(String(req.body.current || ''), req.user.pass))) throw bad('Your current password is not right.');
     const next = password(req.body.next); if (await A.checkPassword(next, req.user.pass)) throw bad('Choose a password different from the one you have now.');
-    await q('UPDATE users SET pass=$2,must_change=false WHERE id=$1', [req.user.id, await A.hashPassword(next)]); await q('DELETE FROM sessions WHERE user_id=$1 AND id<>$2', [req.user.id, req.sid]); res.json({ ok: true });
+    if (req.user.role === 'student' && !req.user.agreed_at) { // registered by the admin: the student accepts the notice and decides about sharing
+      if (req.body.agree !== true) throw bad('Read and accept the privacy notice to continue.'); const share = req.body.share === true && !!req.user.college_id;
+      await q('UPDATE users SET agreed_at=now(),share_college=$2,share_at=CASE WHEN $2 THEN now() END WHERE id=$1', [req.user.id, share]);
+    }
+    await q('UPDATE users SET pass=$2,must_change=false,nopass=false WHERE id=$1', [req.user.id, await A.hashPassword(next)]); await q('DELETE FROM sessions WHERE user_id=$1 AND id<>$2', [req.user.id, req.sid]); res.json({ ok: true });
   });
 
   // Parent consent: reached by a private link.
@@ -157,13 +185,13 @@ export function createApp() {
     const qr = async (amount) => (p.upi ? QRCode.toDataURL(`upi://pay?pa=${encodeURIComponent(p.upi)}&pn=${encodeURIComponent(p.payee || 'Purvank')}&am=${amount}&cu=INR&tn=Purvank%20plan`, { margin: 1, width: 320 }) : null);
     res.json({ on: p.on, exam: p.exam, all: p.all, daily: p.daily, upi: p.upi, payee: p.payee, qr_exam: await qr(p.exam), qr_all: await qr(p.all), mine, access: acc });
   });
-  api.post('/plans/request', ...stu, lim(20, 60), async (req, res) => {
+  api.post('/plans/request', ...stu, limMe(20, 60), async (req, res) => {
     const p = await P.getPlans(); if (!p.on || !p.upi) throw bad('Plans are not open for payment yet.'); const plan = req.body.plan === 'all' ? 'all' : 'exam'; const exam = plan === 'exam' ? await one('SELECT id FROM exams WHERE id=$1 AND active', [id(req.body.exam_id)]) : null; if (plan === 'exam' && !exam) throw bad('Choose your exam.');
     const ref = String(req.body.ref || '').replace(/\s/g, '').toUpperCase(); if (!/^[A-Z0-9]{8,35}$/.test(ref)) throw bad('Enter the UPI transaction ID from your payment app. It is usually 12 digits.');
     if ((await one(`SELECT count(*)::int n FROM passes WHERE user_id=$1 AND status='pending'`, [req.user.id])).n >= 3) throw bad('You already have payments waiting to be checked.');
     try { await q('INSERT INTO passes(user_id,plan,exam_id,amount,ref) VALUES($1,$2,$3,$4,$5)', [req.user.id, plan, exam?.id ?? null, plan === 'all' ? p.all : p.exam, ref]); } catch (e) { dup(e, { passes_ref: 'That transaction ID has already been used.' }); } res.json({ ok: true });
   });
-  api.post('/student/email', need('student'), lim(20, 60), async (req, res) => { if (req.user.email) throw bad('Your account already has an email.'); const to = email(req.body.email); if (await emailTaken(to, req.user.id)) throw new Oops(409, 'This email already has an account.'); const u = await one('UPDATE users SET email=$2 WHERE id=$1 RETURNING *', [req.user.id, to]); res.json({ user: me(u) }); });
+  api.post('/student/email', need('student'), limMe(20, 60), async (req, res) => { if (req.user.email) throw bad('Your account already has an email.'); const to = email(req.body.email); if (await emailTaken(to, req.user.id)) throw new Oops(409, 'This email already has an account.'); const u = await one('UPDATE users SET email=$2 WHERE id=$1 RETURNING *', [req.user.id, to]); res.json({ user: me(u) }); });
   api.patch('/student/profile', need('student'), async (req, res) => {
     const b = req.body; const share = b.share_college === true && !!req.user.college_id; const exam = await one('SELECT id FROM exams WHERE id=$1 AND active', [id(b.exam_id)]); if (!exam) throw bad('Choose your exam.');
     await q(`UPDATE users SET name=$2,district=$3,class_level=$4,exam_id=$5,share_at=CASE WHEN $6 AND NOT share_college THEN now() ELSE share_at END,share_college=$6 WHERE id=$1`, [req.user.id, str(b.name, 'your full name', 100, 2), opt(b.district, 80), opt(b.class_level, 30), exam.id, share]);
@@ -171,8 +199,8 @@ export function createApp() {
     res.json({ user: me(await one('SELECT * FROM users WHERE id=$1', [req.user.id])) });
   });
   api.get('/student/data', need('student'), async (req, res) => { const { pass, consent_token, totp_secret, totp_last, lead_note, lead_status, ...u } = req.user; res.attachment('my-purvank-data.json').json({ profile: u, attempts: await q('SELECT paper_id,number,roll,answers,started_at,submitted_at,score,max,report,exits,speed,(SELECT json_agg(json_build_array(ms,q,k,v) ORDER BY ms) FROM track WHERE attempt_id=attempts.id) steps FROM attempts WHERE user_id=$1', [u.id]) }); });
-  api.delete('/student/account', need('student'), lim(10, 15), async (req, res) => { if (!(await A.checkPassword(String(req.body.password || ''), req.user.pass))) throw bad('Your password is not right.'); await q('DELETE FROM users WHERE id=$1', [req.user.id]); await q('DELETE FROM settings WHERE key=$1', [`practice:${req.user.id}`]); await audit(null, 'Student deleted own account', `student ${req.user.id}`); await A.endSession(req, res); res.json({ ok: true }); });
-  api.get('/student/ticket/:id', ...stu, async (req, res) => { const p = await E.canSee(req.user, id(req.params.id)); res.json({ paper: { id: p.id, title: p.title, exam: p.exam, sections: p.sections, negative: p.negative, questions: E.countOf(p), marks: E.marksOf(p), max_attempts: p.max_attempts, starts_at: p.starts_at, ends_at: p.ends_at, minutes: E.minutesOf(p) }, roll: E.rollNo(p, req.user), seat: E.seatNo(p, req.user), name: req.user.name }); });
+  api.delete('/student/account', need('student'), limMe(10, 15), async (req, res) => { if (!req.user.nopass && !(await A.checkPassword(String(req.body.password || ''), req.user.pass))) throw bad('Your password is not right.'); await q('DELETE FROM users WHERE id=$1', [req.user.id]); await q('DELETE FROM settings WHERE key=$1', [`practice:${req.user.id}`]); await audit(null, 'Student deleted own account', `student ${req.user.id}`); await A.endSession(req, res); res.json({ ok: true }); });
+  api.get('/student/ticket/:id', ...stu, async (req, res) => { const p = await E.canSee(req.user, id(req.params.id)); res.json({ paper: { id: p.id, title: p.title, exam: p.exam, sections: p.sections, negative: p.negative, calc: p.calc, questions: E.countOf(p), marks: E.marksOf(p), max_attempts: p.max_attempts, starts_at: p.starts_at, ends_at: p.ends_at, minutes: E.minutesOf(p) }, roll: E.rollNo(p, req.user), seat: E.seatNo(p, req.user), name: req.user.name }); });
   api.post('/student/papers/:id/start', ...stu, async (req, res) => res.json(await E.start(req.user, id(req.params.id))));
   api.get('/attempts/:id', ...stu, async (req, res) => res.json(await E.view(req.user, id(req.params.id))));
   api.put('/attempts/:id/answers', ...stu, async (req, res) => res.json(await E.save(req.user, id(req.params.id), req.body.items, req.body)));
@@ -229,7 +257,7 @@ export function createApp() {
     const counts = await one(`SELECT count(*)::int registered, count(*) FILTER (WHERE EXISTS(SELECT 1 FROM attempts a WHERE a.user_id=u.id AND a.submitted_at IS NOT NULL))::int tested FROM users u WHERE role='student' AND college_id=$1`, [c.id]);
     const weak = await q(`SELECT ch->>'subject' subject, ch->>'chapter' chapter, round((100*sum((ch->>'right')::numeric)/sum((ch->>'total')::numeric)),0)::float accuracy, sum((ch->>'total')::int)::int answered
       FROM attempts a JOIN users u ON u.id=a.user_id, jsonb_array_elements(a.report->'chapters') ch WHERE u.college_id=$1 AND a.submitted_at IS NOT NULL GROUP BY 1,2 HAVING count(DISTINCT a.user_id)>=5 ORDER BY 3 LIMIT 8`, [c.id]);
-    res.json({ college: { name: c.name, slug: c.slug, city: c.city, tagline: c.tagline }, link, qr: await QRCode.toDataURL(link, { margin: 1, width: 360 }), counts, leads: await leads(c.id), weak });
+    res.json({ college: { name: c.name, slug: c.slug, city: c.city, tagline: c.tagline }, link, qr: await QRCode.toDataURL(link, { margin: 1, width: 360 }), counts, leads: await leads(c.id), weak, plan: { on: !!c.active && !!c.pass_until && new Date(c.pass_until) >= new Date(new Date().toDateString()), until: c.pass_until, seats: c.seats, used: (await one('SELECT count(*)::int n FROM users WHERE college_id=$1 AND seat', [c.id])).n } });
   });
   api.patch('/college-panel', col, async (req, res) => { await q('UPDATE colleges SET tagline=$2 WHERE id=$1', [req.user.college_id, opt(req.body.tagline, 160)]); res.json({ ok: true }); });
   api.patch('/college-panel/leads/:id', col, async (req, res) => {
@@ -310,7 +338,7 @@ export function createApp() {
   const full = (p) => ({ ...p, minutes: E.minutesOf(p), questions: p.random ? E.countOf(p) : p.questions, marks: E.marksOf(p) });
   api.get('/admin/papers', adm, async (_q, res) => res.json({ papers: (await q(`${listP} ORDER BY p.id DESC LIMIT 500`)).map(full), colleges: await q('SELECT id,name FROM colleges ORDER BY name') }));
   const settings = (b) => {
-    const s = { title: str(b.title, 'a title', 150), starts: when(b.starts_at), ends: when(b.ends_at), tries: num(b.max_attempts ?? 1, 'Attempts allowed', 1, 20), sol: ['after_close', 'declared'].includes(b.solutions) ? b.solutions : 'instant', access: b.access === 'pass' ? 'pass' : 'free', college: optId(b.college_id), kind: b.kind === 'diagnostic' ? 'diagnostic' : 'mock', neg: num(b.negative ?? 0, 'Negative marking', 0, 1) };
+    const s = { title: str(b.title, 'a title', 150), starts: when(b.starts_at), ends: when(b.ends_at), tries: num(b.max_attempts ?? 1, 'Attempts allowed', 1, 20), sol: ['after_close', 'declared'].includes(b.solutions) ? b.solutions : 'instant', access: b.access === 'pass' ? 'pass' : 'free', college: optId(b.college_id), kind: b.kind === 'diagnostic' ? 'diagnostic' : 'mock', neg: num(b.negative ?? 0, 'Negative marking', 0, 1), calc: b.calc !== 'off' && b.calc !== false };
     if (s.starts && s.ends && s.ends <= s.starts) throw bad('The closing time must be after the opening time.'); if (s.sol === 'after_close' && !s.ends) throw bad('To show solutions after the exam closes, set a closing time.'); return s;
   };
   api.post('/admin/papers', adm, async (req, res) => {
@@ -330,14 +358,14 @@ export function createApp() {
       if (short.length) throw bad(`Not enough approved questions yet. You have ${short.join('; ')}. Add more questions or choose a shorter paper.`);
     }
     const pid = await tx(async (t) => {
-      const [p] = await t(`INSERT INTO papers(exam_id,title,kind,sections,negative,starts_at,ends_at,max_attempts,solutions,college_id,random,access) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`, [e.id, s.title, s.kind, JSON.stringify(sections), s.neg, s.starts, s.ends, s.tries, s.sol, s.college, random, s.access]);
+      const [p] = await t(`INSERT INTO papers(exam_id,title,kind,sections,negative,starts_at,ends_at,max_attempts,solutions,college_id,random,access,calc) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`, [e.id, s.title, s.kind, JSON.stringify(sections), s.neg, s.starts, s.ends, s.tries, s.sol, s.college, random, s.access, s.calc]);
       for (const [i, r] of rows.entries()) await t('INSERT INTO paper_questions VALUES($1,$2,$3,$4,$5)', [p.id, r[0], r[1], i, r[2]]); return p.id;
     });
     await audit(req.user, 'Created an exam', s.title); res.json({ id: pid });
   });
   const paper = async (n) => { const p = await one(`${listP} WHERE p.id=$1`, [id(n)]); if (!p) throw new Oops(404, 'Exam not found.'); return full(p); };
   api.get('/admin/papers/:id', adm, async (req, res) => { const p = await paper(req.params.id); res.json({ paper: p, questions: await q(`SELECT q.id,q.subject,q.class_level,q.chapter,q.year,q.qtype,q.key,q.difficulty,q.body,q.options,q.answer,q.explanation,q.image_id,q.status,pq.section,pq.marks FROM paper_questions pq JOIN questions q ON q.id=pq.question_id WHERE pq.paper_id=$1 ORDER BY pq.section,pq.pos`, [p.id]), colleges: await q('SELECT id,name FROM colleges ORDER BY name') }); });
-  api.patch('/admin/papers/:id', adm, async (req, res) => { const p = await paper(req.params.id); const s = settings({ negative: p.negative, kind: p.kind, ...req.body }); if (p.attempts && s.neg !== p.negative) throw bad('Marking cannot change after students have started.'); await q('UPDATE papers SET title=$2,starts_at=$3,ends_at=$4,max_attempts=$5,solutions=$6,college_id=$7,kind=$8,negative=$9,access=$10 WHERE id=$1', [p.id, s.title, s.starts, s.ends, s.tries, s.sol, s.college, s.kind, s.neg, s.access]); await audit(req.user, 'Changed exam settings', p.title); res.json({ ok: true }); });
+  api.patch('/admin/papers/:id', adm, async (req, res) => { const p = await paper(req.params.id); const s = settings({ negative: p.negative, kind: p.kind, calc: p.calc, ...req.body }); if (p.attempts && s.neg !== p.negative) throw bad('Marking cannot change after students have started.'); await q('UPDATE papers SET title=$2,starts_at=$3,ends_at=$4,max_attempts=$5,solutions=$6,college_id=$7,kind=$8,negative=$9,access=$10,calc=$11 WHERE id=$1', [p.id, s.title, s.starts, s.ends, s.tries, s.sol, s.college, s.kind, s.neg, s.access, s.calc]); await audit(req.user, 'Changed exam settings', p.title); res.json({ ok: true }); });
   api.post('/admin/papers/:id/status', adm, async (req, res) => {
     const p = await paper(req.params.id); const to = req.body.status; if (!['draft', 'live', 'closed'].includes(to)) throw bad('Unknown status.'); if (to === 'draft' && p.attempts) throw bad('Students have already started, so this exam can only be closed.');
     if (to === 'live') { if (!p.questions) throw bad('Add questions first.'); if (p.random) { const { short } = await E.build(q, p.sections, p.exam_id); if (short.length) throw bad(`Not enough approved questions for a random paper. You have ${short.join('; ')}.`); } if (await one(`SELECT 1 FROM paper_questions pq JOIN questions q ON q.id=pq.question_id WHERE pq.paper_id=$1 AND q.status<>'approved'`, [p.id])) throw bad('Approve every question in this exam first.'); if (p.ends_at && new Date(p.ends_at) < new Date()) throw bad('The closing time has passed. Set a new one first.'); }
@@ -390,13 +418,39 @@ export function createApp() {
   api.put('/admin/plans', adm, async (req, res) => { const b = req.body; const upi = String(b.upi || '').trim(); if (upi && !/^[\w.-]{2,}@[A-Za-z][\w.-]+$/.test(upi)) throw bad('Enter a valid UPI ID, like name@bank.'); if (b.on === true && !upi) throw bad('Add your UPI ID before turning plans on.'); const v = { on: b.on === true, upi, payee: opt(b.payee, 80) || '', exam: num(b.exam, 'Exam Pass price', 1, 100000), all: num(b.all, 'All Exams price', 1, 100000), daily: Math.round(num(b.daily, 'Free practice questions a day', 0, 1000)) }; await P.putPlans(v); await audit(req.user, `Saved plans (${v.on ? 'on' : 'off'})`, `UPI ${upi || 'none'}, ${v.exam} and ${v.all}`); res.json({ ok: true }); });
   api.post('/admin/passes/:id', adm, async (req, res) => { const ok = req.body.ok === true; const [x] = await q(`UPDATE passes SET status=$2,expires_at=CASE WHEN $3 THEN now()+interval '1 year' END WHERE id=$1 AND status='pending' RETURNING *`, [id(req.params.id), ok ? 'active' : 'rejected', ok]); if (!x) throw new Oops(404, 'This payment was already handled.'); await q('INSERT INTO notices(user_id,title,link) VALUES($1,$2,$3)', [x.user_id, ok ? 'Your plan is active for one year' : 'We could not match your payment. Check the transaction ID and send it again', '/plans']); await audit(req.user, ok ? 'Approved a payment' : 'Rejected a payment', `${x.ref || 'no reference'}, ₹${x.amount}`); res.json({ ok: true }); });
   api.post('/admin/students/:id/pass', adm, async (req, res) => { const u = await one(`SELECT id FROM users WHERE id=$1 AND role='student'`, [id(req.params.id)]); if (!u) throw new Oops(404, 'Student not found.'); await q(`INSERT INTO passes(user_id,plan,status,expires_at) VALUES($1,'all','active',now()+interval '1 year')`, [u.id]); await q(`INSERT INTO notices(user_id,title,link) VALUES($1,'You have the All Exams plan for one year','/plans')`, [u.id]); await audit(req.user, 'Gave a free plan', `student ${u.id}`); res.json({ ok: true }); });
-  api.get('/admin/colleges', adm, async (_q, res) => res.json({ colleges: await q(`SELECT c.*,to_char(c.pass_until,'YYYY-MM-DD') pass_until,(SELECT count(*)::int FROM users WHERE college_id=c.id AND role='student') students,(SELECT count(*)::int FROM users WHERE college_id=c.id AND role='student' AND share_college AND consent='ok') sharing,(SELECT json_agg(json_build_object('id',id,'name',name,'email',email,'active',active)) FROM users WHERE college_id=c.id AND role='college') logins FROM colleges c ORDER BY c.id DESC`), staff: await q(`SELECT id,name,email,role,active,totp_on,last_login FROM users WHERE role IN ('admin','teacher') ORDER BY id`), enquiries: await q('SELECT * FROM enquiries ORDER BY id DESC LIMIT 100') }));
+  api.get('/admin/colleges', adm, async (_q, res) => res.json({ colleges: await q(`SELECT c.*,to_char(c.pass_until,'YYYY-MM-DD') pass_until,(SELECT count(*)::int FROM users WHERE college_id=c.id AND role='student') students,(SELECT count(*)::int FROM users WHERE college_id=c.id AND seat) used,(SELECT count(*)::int FROM users WHERE college_id=c.id AND role='student' AND share_college AND consent='ok') sharing,(SELECT json_agg(json_build_object('id',id,'name',name,'email',email,'active',active)) FROM users WHERE college_id=c.id AND role='college') logins FROM colleges c ORDER BY c.id DESC`), staff: await q(`SELECT id,name,email,role,active,totp_on,last_login FROM users WHERE role IN ('admin','teacher') ORDER BY id`), enquiries: await q('SELECT * FROM enquiries ORDER BY id DESC LIMIT 100') }));
   api.post('/admin/colleges', adm, async (req, res) => {
     const b = req.body; const name = str(b.name, 'the college name', 150, 2); const mail = email(b.email); const slug = str(b.slug || name, 'a link name', 60).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); if (!slug) throw bad('Type a link name in English letters.'); const p = A.tempPassword(); const h = await A.hashPassword(p);
     try { await tx(async (t) => { const [c] = await t('INSERT INTO colleges(name,slug,city,tagline) VALUES($1,$2,$3,$4) RETURNING id', [name, slug, opt(b.city, 80), opt(b.tagline, 160)]); await t(`INSERT INTO users(role,name,email,pass,college_id,must_change) VALUES('college',$1,$2,$3,$4,true)`, [str(b.person || name, 'a contact name', 100), mail, h, c.id]); }); } catch (e) { dup(e, { slug: 'That link name is taken. Choose another.', email: 'That email already has an account.' }); }
     await audit(req.user, 'Added a college', name); res.json({ email: mail, password: p, slug });
   });
-  api.patch('/admin/colleges/:id', adm, async (req, res) => { const b = req.body; await q('UPDATE colleges SET name=$2,city=$3,active=$4,pass_until=$5 WHERE id=$1', [id(req.params.id), str(b.name, 'the college name', 150, 2), opt(b.city, 80), b.active !== false, b.pass_until ? when(b.pass_until) : null]); await audit(req.user, 'Changed a college', b.name); res.json({ ok: true }); });
+  /* Institutes: a subscription has a last day and a number of seats. The super admin registers the students. */
+  const taken = async (run, c) => (await run('SELECT count(*)::int n FROM users WHERE college_id=$1 AND seat', [c]))[0].n;
+  const STUDENT = ['name', 'mobile', 'email', 'dob', 'exam', 'class', 'parent_name', 'parent_mobile'];
+  const isoDay = (v) => { const s = String(v ?? '').trim(); let m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/); if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; m = s.match(/^\d{4}-\d{2}-\d{2}/); if (m) return m[0]; const d = new Date(s); return Number.isNaN(+d) ? '' : new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 10); };
+  const readStudent = (b, exams) => {
+    const name = str(b.name, 'the full name', 100, 2); const mob = mobile(b.mobile); const mail = email(b.email); const dob = isoDay(b.dob); if (!dob || Number.isNaN(+new Date(dob)) || age(dob) < 13 || age(dob) > 80) throw bad('Enter a correct date of birth, like 25-08-2007. The student must be at least 13.');
+    const want = String(b.exam_id || b.exam || '').trim().toLowerCase(); const key = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, ''); const ex = exams.find((e) => String(e.id) === want || e.code.toLowerCase() === want || key(e.name) === key(want)); if (!ex) throw bad(`Choose the exam. Write it as one of: ${exams.map((e) => e.name).join(', ')}.`);
+    const minor = age(dob) < 18; const pn = minor ? str(b.parent_name, 'the parent’s name, because the student is under 18', 100, 2) : null; const pm = minor ? mobile(b.parent_mobile, 'the parent’s 10-digit mobile number, because the student is under 18') : null; if (minor && pm === mob) throw bad('The parent’s mobile number must be different from the student’s.');
+    return { name, mob, mail, dob, exam: ex.id, cls: opt(b.class || b.class_level, 30), minor, pn, pm };
+  };
+  const enrol = async (cid, list) => tx(async (t) => { // all or none, and never more than the seats
+    const [c] = await t('SELECT * FROM colleges WHERE id=$1 FOR UPDATE', [cid]); if (!c) throw new Oops(404, 'Institute not found.'); const used = await taken(t, cid); if (c.seats !== null && used + list.length > c.seats) throw bad(`Only ${Math.max(0, c.seats - used)} of ${c.seats} seats are free. Add seats to the subscription first.`); const made = [];
+    for (const s of list) {
+      const at = list.length > 1 ? `Row ${s.row} (${s.name}): ` : ''; if ((await t('SELECT 1 FROM users WHERE mobile=$1', [s.mob])).length) throw new Oops(409, `${at}this mobile number already has an account.`); if (await emailTaken(s.mail, 0, t)) throw new Oops(409, `${at}this email already has an account.`);
+      const p = A.tempPassword(); const [u] = await t(`INSERT INTO users(role,name,mobile,email,pass,dob,class_level,exam_id,college_id,consent,parent_name,parent_mobile,consent_token,must_change,seat,enrolled) VALUES('student',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,true,true,true) RETURNING id`, [s.name, s.mob, s.mail, await A.hashPassword(p), s.dob, s.cls, s.exam, cid, s.minor ? 'pending' : 'ok', s.pn, s.pm, s.minor ? A.token(24) : null]); made.push({ id: u.id, name: s.name, mobile: s.mob, password: p, minor: s.minor });
+    } return made;
+  });
+  api.get('/admin/institute-template.csv', adm, (_q, res) => csv(res, 'purvank-students-template.csv', [STUDENT, ['Asha Patil', '9876543210', 'asha@example.com', '25-08-2007', 'MHT CET (PCM)', 'Class 12', 'Sunita Patil', '9876500000']]));
+  api.get('/admin/colleges/:id', adm, async (req, res) => { const cid = id(req.params.id); const c = await one(`SELECT c.*,to_char(c.pass_until,'YYYY-MM-DD') pass_until FROM colleges c WHERE id=$1`, [cid]); if (!c) throw new Oops(404, 'Institute not found.'); res.json({ college: c, used: await taken(q, cid), plans: (await P.getPlans()).on, students: await q(`SELECT u.id,u.name,u.mobile,u.seat,u.enrolled,u.consent,u.last_login,e.name exam,(SELECT count(*)::int FROM attempts a WHERE a.user_id=u.id AND a.submitted_at IS NOT NULL) mocks FROM users u LEFT JOIN exams e ON e.id=u.exam_id WHERE u.college_id=$1 AND u.role='student' ORDER BY u.id DESC LIMIT 1000`, [cid]) }); });
+  api.post('/admin/colleges/:id/students', adm, async (req, res) => { const cid = id(req.params.id); const made = await enrol(cid, [readStudent(req.body, await q('SELECT id,code,name FROM exams WHERE active'))]); await audit(req.user, 'Registered a student for an institute', `institute ${cid}, student ${made[0].id}`); res.json({ made }); });
+  api.post('/admin/colleges/:id/upload', adm, upload.single('file'), async (req, res) => {
+    const cid = id(req.params.id); if (!req.file) throw bad('Choose an Excel or CSV file.'); let rows; try { rows = /\.xlsx$/i.test(req.file.originalname) ? await (await import('read-excel-file/node')).readSheet(req.file.buffer) : parseCsv(req.file.buffer.toString('utf8')); } catch { throw bad('This file could not be read.'); }
+    rows = rows.map((r) => r.map((x) => (x instanceof Date ? x.toISOString().slice(0, 10) : x))); const exams = await q('SELECT id,code,name FROM exams WHERE active'); const l = tableToObjects(rows, ['name', 'mobile', 'email', 'dob', 'exam']).map((r, i) => ({ r, row: i + 2 })).filter((x) => Object.values(x.r).some(Boolean)); if (!l.length) throw bad('The file has no students.'); if (l.length > 500) throw bad('Upload at most 500 students at a time.');
+    const list = l.map(({ r, row }) => { try { return { ...readStudent(r, exams), row }; } catch (e) { throw bad(`Row ${row}: ${e.message}`); } }); const made = await enrol(cid, list); await audit(req.user, 'Registered students for an institute', `institute ${cid}, ${made.length} students`); res.json({ made });
+  });
+  api.post('/admin/colleges/:id/seat', adm, async (req, res) => { const cid = id(req.params.id); const on = req.body.on === true; await tx(async (t) => { const [c] = await t('SELECT seats FROM colleges WHERE id=$1 FOR UPDATE', [cid]); if (!c) throw new Oops(404, 'Institute not found.'); if (on && c.seats !== null && await taken(t, cid) >= c.seats) throw bad('All seats are in use. Add seats, or take one back first.'); const [u] = await t(`UPDATE users SET seat=$3 WHERE id=$1 AND college_id=$2 AND role='student' RETURNING id`, [id(req.body.student), cid, on]); if (!u) throw new Oops(404, 'Student not found.'); }); res.json({ ok: true }); });
+  api.patch('/admin/colleges/:id', adm, async (req, res) => { const b = req.body; const cid = id(req.params.id); const seats = b.seats === undefined || b.seats === null || b.seats === '' ? null : Math.round(num(b.seats, 'Seats', 1, 100000)); if (seats !== null && await taken(q, cid) > seats) throw bad('More seats than this are already in use. Take some back first.'); await q('UPDATE colleges SET name=$2,city=$3,active=$4,pass_until=$5,seats=$6 WHERE id=$1', [cid, str(b.name, 'the institute name', 150, 2), opt(b.city, 80), b.active !== false, b.pass_until ? when(b.pass_until) : null, seats]); await audit(req.user, 'Changed a college', b.name); res.json({ ok: true }); });
   api.post('/admin/staff', adm, async (req, res) => { const role = req.body.role === 'admin' ? 'admin' : 'teacher'; const p = A.tempPassword(); const mail = email(req.body.email); try { await q('INSERT INTO users(role,name,email,pass,must_change) VALUES($1,$2,$3,$4,true)', [role, str(req.body.name, 'a name', 100, 2), mail, await A.hashPassword(p)]); } catch (e) { dup(e, { email: 'That email already has an account.' }); } await audit(req.user, `Added ${role}`, mail); res.json({ email: mail, password: p }); });
 
   api.get('/admin/cap', adm, async (_q, res) => res.json({ total: (await one('SELECT count(*)::int n FROM cap_options')).n, sample: (await one('SELECT count(*)::int n FROM cap_options WHERE sample')).n, rows: await q('SELECT * FROM cap_options ORDER BY college,branch,category LIMIT 300') }));

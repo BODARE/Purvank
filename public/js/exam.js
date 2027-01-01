@@ -1,8 +1,9 @@
 // The exam screen. Answers are saved as they are given; without internet they wait on this device and are sent when it returns.
-import { $, $$, api, esc, go, post, rich, root, toast, ask, CONF } from './ui.js';
+import { $, $$, api, esc, go, post, rich, root, toast, CONF } from './ui.js';
+import { closeCalc, openCalc } from './calc.js';
 
 let stop = () => {};
-export function leaveExam() { stop(); stop = () => {}; document.body.classList.remove('exam'); }
+export function leaveExam() { stop(); closeCalc(); stop = () => {}; document.body.classList.remove('exam'); }
 
 export async function examPage(id) {
   leaveExam();
@@ -49,23 +50,32 @@ export async function examPage(id) {
   const has = (q) => q.a !== null && q.a !== '' && !(Array.isArray(q.a) && !q.a.length);
   function frame() {
     const mark = `<svg xmlns="http://www.w3.org/2000/svg" width="270" height="160"><text x="10" y="115" transform="rotate(-24 100 80)" font-family="sans-serif" font-size="17">${esc(d.name)} ${esc(d.roll)}</text></svg>`; const subs = [...new Set(d.questions.map((q) => q.subject))];
-    root.innerHTML = `<div class="xtop"><b>${esc(d.title)}</b><span class="small">Roll ${esc(d.roll)}</span><span class="small" id="sync" role="status"></span><span class="clock" id="clock" role="timer" aria-label="Time left"></span></div>
+    root.innerHTML = `<div class="xtop"><b>${esc(d.title)}</b><span class="small">Roll ${esc(d.roll)}</span><span class="small" id="sync" role="status"></span>${d.calc ? '<button class="btn sm xcalc" id="calc">Calculator</button>' : ''}<span class="tl small">Time left</span><span class="clock" id="clock" role="timer" aria-label="Time left"></span></div>
       <div class="xmain"><section class="xq">${subs.length > 1 ? `<div class="xsub" id="subs">${subs.map((x) => `<button data-sub="${esc(x)}">${esc(x)}</button>`).join('')}</div>` : ''}<div class="wm"></div><div class="in" id="q"></div></section>
       <aside class="xside" id="side"><button class="btn sm palbtn" data-close style="margin-bottom:16px">Back to question</button>
       ${d.sections.length > 1 ? `<p class="small"><b>Section ${d.section + 1} of ${d.sections.length}: ${esc(d.sections[d.section].name)}</b><br>You cannot return to a finished section.</p>` : ''}
-      <div id="ghost"></div><div class="key" id="key"></div><div id="pal"></div><button class="btn ink wide" id="finish">${d.section < d.sections.length - 1 ? 'Finish section' : 'Submit exam'}</button></aside></div>
-      <div class="xbar"><button class="btn" id="prev">Previous</button><button class="btn rev" id="mark">Review</button><button class="btn" id="clear">Clear</button><button class="btn palbtn" id="pals">All</button><span class="sp"></span><button class="btn main next" id="next">Save and next</button></div>`;
+      <div class="board" id="board" aria-label="Time board"></div><div id="ghost"></div><div class="key" id="key"></div><div id="pal"></div><button class="btn ink wide" id="finish">Preview and ${d.section < d.sections.length - 1 ? 'finish section' : 'submit'}</button></aside></div>
+      <div class="xbar"><button class="btn" id="prev">Previous</button><button class="btn rev" id="mark">Review</button><button class="btn" id="clear">Clear</button><button class="btn palbtn" id="pals">All</button><span class="sp"></span><button class="btn main next" id="next">Next</button></div>`;
     $('.wm').style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(mark)}")`;
-    $('#prev').onclick = () => jump(i - 1); $('#next').onclick = () => { save(); if (i < d.questions.length - 1) jump(i + 1); else { $('#side').classList.add('open'); toast('That was the last question. Check your answers, then submit.'); } };
+    $('#prev').onclick = () => jump(i - 1); $('#next').onclick = () => { save(); if (i < d.questions.length - 1) jump(i + 1); else preview(); }; if ($('#calc')) $('#calc').onclick = () => openCalc(root);
     $('#mark').onclick = () => { const q = d.questions[i]; q.m = !q.m; step(q, q.m ? 'm' : 'u'); touch(q); draw(); };
     $('#clear').onclick = () => { const q = d.questions[i]; if (has(q)) step(q, 'x'); q.a = null; q.c = null; touch(q); draw(); };
     $('#pals').onclick = () => $('#side').classList.add('open'); $('[data-close]').onclick = () => $('#side').classList.remove('open');
     if ($('#subs')) $('#subs').onclick = (e) => { const b = e.target.closest('[data-sub]'); if (b) jump(d.questions.findIndex((q) => q.subject === b.dataset.sub)); };
     $('#pal').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) { $('#side').classList.remove('open'); jump(+b.dataset.i); } };
-    $('#finish').onclick = () => {
-      const blank = d.questions.filter((q) => !has(q)).length; const last = d.section === d.sections.length - 1;
-      if (ask(`${last ? 'Submit your exam' : 'Finish this section'}? ${blank ? `${blank} question${blank > 1 ? 's are' : ' is'} not answered. ` : ''}You cannot come back${last ? '.' : ' to it.'}`)) finish();
-    };
+    $('#finish').onclick = preview;
+  }
+  /** The last look before submitting: what is answered, what is left, and a way back to any question. */
+  function preview() {
+    $('#side').classList.remove('open'); closeCalc(); $('.preview')?.remove(); const last = d.section === d.sections.length - 1; const done = d.questions.filter(has).length; const blank = d.questions.length - done; const marked = d.questions.filter((q) => q.m).length;
+    const v = document.createElement('div'); v.className = 'preview'; v.setAttribute('role', 'dialog'); v.setAttribute('aria-modal', 'true'); v.setAttribute('aria-label', 'Preview before you submit');
+    v.innerHTML = `<div><h2 tabindex="-1" style="outline:0">Preview${last ? '' : `: ${esc(d.sections[d.section].name)}`}</h2><div class="facts"><div><b>${done}</b>answered</div><div><b>${blank}</b>not answered</div><div><b>${marked}</b>for review</div></div><p class="small muted">Tap a number to go back to that question.</p><div class="pv">${$('#pal').innerHTML}</div><p>${blank ? `<b>${blank} question${blank > 1 ? 's are' : ' is'} not answered.</b> ` : ''}${last ? 'After you submit, you cannot come back.' : 'You cannot return to this section after you finish it.'}</p><div class="row"><button class="btn" data-back>Back to questions</button><button class="btn main" data-send>${last ? 'Submit exam' : 'Finish section'}</button></div></div>`;
+    v.onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) { v.remove(); jump(+b.dataset.i); } else if (e.target.closest('[data-back]')) { v.remove(); $('#qh').focus({ preventScroll: true }); } else if (e.target.closest('[data-send]')) { e.target.closest('[data-send]').disabled = true; finish().finally(() => { const x = $('[data-send]', v); if (x) x.disabled = false; }); } };
+    v.onkeydown = (e) => { if (e.key === 'Escape') v.remove(); }; root.append(v); $('h2', v).focus({ preventScroll: true });
+  }
+  function board() {
+    const b = $('#board'); if (!b) return; const s = left(); const total = d.sections[d.section].minutes * 60; const rest = d.questions.filter((q) => !has(q)).length; const f = (x) => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
+    b.innerHTML = `<div><b>${f(s)}</b>left</div><div><b>${f(total - s)}</b>used</div><div><b>${rest ? `${Math.floor(s / rest)} s` : 'Done'}</b>${rest ? 'for each question left' : 'all answered'}</div><div class="bar"><i style="width:${100 * (total - s) / total}%"></i></div>`;
   }
   async function finish() {
     if (moving) return; moving = true; $('#finish').disabled = true;
@@ -87,7 +97,7 @@ export async function examPage(id) {
     if ($('#nv')) $('#nv').oninput = (e) => { const v = e.target.value.replace(/[^0-9.\-]/g, '').replace(/(?!^)-/g, ''); if (v !== e.target.value) e.target.value = v; q.a = v === '' ? null : v; answered(); };
     if ($('#nv')) $('#nv').onchange = () => { step(q, has(q) ? 'a' : 'x', q.a ?? undefined); touch(q); };
     $$('[name=c]').forEach((x) => { x.onchange = () => { q.c = x.value; touch(q); }; });
-    $('#prev').disabled = i === 0; $('#mark').textContent = q.m ? 'Marked' : 'Review'; $('#mark').classList.toggle('on', q.m); $('#mark').setAttribute('aria-pressed', q.m); $$('[data-sub]').forEach((b) => (b.dataset.sub === q.subject ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current'))); palette();
+    $('#prev').disabled = i === 0; $('#next').textContent = i === d.questions.length - 1 ? `Preview and ${d.section < d.sections.length - 1 ? 'finish' : 'submit'}` : 'Next'; $('#mark').textContent = q.m ? 'Marked' : 'Review'; $('#mark').classList.toggle('on', q.m); $('#mark').setAttribute('aria-pressed', q.m); $$('[data-sub]').forEach((b) => (b.dataset.sub === q.subject ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current'))); palette();
   }
   function palette() {
     let last = ''; let h = ''; const n = { d: 0, s: 0, m: 0, v: 0 };
@@ -101,7 +111,7 @@ export async function examPage(id) {
   const clock = setInterval(() => {
     if (!d || !alive) return; count(); const s = left(); const c = $('#clock'); if (!c) return;
     c.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`; c.classList.toggle('low', s < 300);
-    ghost();
+    ghost(); board();
     if (s <= 0 && !moving && Date.now() > retryAt) finish();
   }, 500);
   const beat = setInterval(() => { if (d && alive) touch(d.questions[i], 0); }, 15000);

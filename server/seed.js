@@ -4,6 +4,8 @@ import { q, one, tx } from './db.js';
 import { hashPassword } from './auth.js';
 import { fingerprint } from './importer.js';
 import { build } from './exam.js';
+import { generate, figures } from './bank/make.js';
+import { written } from './bank/facts.js';
 
 const group = (name, minutes, ...subjects) => ({ name, minutes, subjects: subjects.map(([subject, count, marks]) => ({ subject, count, marks })) });
 const full = (minutes, ...subjects) => [{ name: 'Full paper', minutes, subjects: subjects.map(([subject, count, marks, extra]) => ({ subject, count, marks, ...extra })) }];
@@ -165,6 +167,7 @@ export async function seed() {
   }
   if (!(await one('SELECT 1 FROM exams'))) await first();
   if (!(await one(`SELECT 1 FROM settings WHERE key='all_exams_added'`))) await expand();
+  if (!(await one(`SELECT 1 FROM settings WHERE key='full_bank_1'`))) await fill();
 }
 
 async function first() {
@@ -204,5 +207,40 @@ async function expand() {
       for (const [i, r] of rows.entries()) await t('INSERT INTO paper_questions VALUES($1,$2,$3,$4,$5)', [p.id, r[0], r[1], i, r[2]]);
     }
     await t(`INSERT INTO settings(key,value) VALUES('all_exams_added','true')`);
+  });
+}
+
+// Patterns checked 1 Jan 2027. MBA: revised 2027 pattern, and the 2026 one that older papers follow. MCA: 2026 pattern. BBA and BCA share one CET: 2026 brochure.
+const UG = () => full(120, ['English', 30, 1], ['Logical Reasoning', 30, 1], ['General Knowledge', 20, 1], ['Computer Concepts', 20, 1]);
+const NEWER = [
+  ['MAH-MBA', 'MAH-MBA CET', 'Postgraduate', full(120, ['Logical Reasoning', 60, 1], ['Abstract Reasoning', 10, 1], ['Quantitative Aptitude', 40, 1], ['Verbal Ability', 40, 1]), '2027 pattern: 150 questions in 120 minutes'],
+  ['MAH-MBA-OLD', 'MAH-MBA CET (old pattern, 200 questions)', 'Postgraduate', full(150, ['Logical Reasoning', 75, 1], ['Abstract Reasoning', 25, 1], ['Quantitative Aptitude', 50, 1], ['Verbal Ability', 50, 1]), '2026 pattern: 200 questions in 150 minutes. Use it for older papers'],
+  ['MAH-MCA', 'MAH-MCA CET', 'Postgraduate', full(90, ['Mathematics', 30, 2], ['Logical Reasoning', 30, 2], ['English', 20, 2], ['Computer Concepts', 20, 2]), '2026 pattern: 100 questions in 90 minutes'],
+  ['MAH-BBA', 'BBA / BMS / BBM CET', 'Undergraduate', UG(), '2026 brochure: 100 questions in 120 minutes'],
+  ['MAH-BCA', 'BCA CET', 'Undergraduate', UG(), '2026 brochure: 100 questions in 120 minutes. Same paper as BBA'],
+];
+/** Adds the large practice bank, the newer patterns and one full mock for every exam. Runs once. An exam pattern the admin has changed is left alone. */
+async function fill() {
+  await tx(async (t) => {
+    const figs = figures(); const pics = new Map();
+    for (const f of figs) pics.set(f.body, (await t(`INSERT INTO images(mime,data) VALUES('image/svg+xml',$1) RETURNING id`, [Buffer.from(f.svg)]))[0].id);
+    const rows = [...generate(), ...written(), ...figs].map((x) => ({ s: x.subject, c: x.cls, h: x.chapter, d: x.difficulty, b: x.body, o: x.options, a: x.answer, t: x.qtype, k: x.key, e: x.explanation, i: pics.get(x.body) ?? null, f: fingerprint(x.body, x.options) }));
+    for (let i = 0; i < rows.length; i += 200) await t(`INSERT INTO questions(subject,class_level,chapter,difficulty,body,options,answer,qtype,key,explanation,image_id,status,source,fingerprint)
+      SELECT x->>'s',(x->>'c')::int,x->>'h',x->>'d',x->>'b',x->'o',(x->>'a')::int,x->>'t',NULLIF(x->'k','null'::jsonb),x->>'e',(x->>'i')::int,'approved','Purvank practice set',x->>'f' FROM jsonb_array_elements($1::jsonb) x ON CONFLICT(fingerprint) DO NOTHING`, [JSON.stringify(rows.slice(i, i + 200))]);
+    const before = new Map(EXAMS.map((e) => [e[0], JSON.stringify(e[3])])); const plain = (s) => JSON.stringify(s.map((x) => ({ name: x.name, minutes: x.minutes, subjects: x.subjects.map((y) => ({ subject: y.subject, count: y.count, marks: y.marks, ...(y.numeric && { numeric: y.numeric }) })) })));
+    for (const [code, name, category, sections, based] of NEWER) {
+      const [e] = await t('SELECT id,sections FROM exams WHERE code=$1', [code]);
+      if (!e) await t('INSERT INTO exams(code,name,category,sections,negative,based_on) VALUES($1,$2,$3,$4,0,$5)', [code, name, category, JSON.stringify(sections), based]); else if (plain(e.sections) === before.get(code)) await t('UPDATE exams SET sections=$2,based_on=$3 WHERE id=$1', [e.id, JSON.stringify(sections), based]);
+    }
+    for (const e of await t('SELECT * FROM exams WHERE active ORDER BY id')) {
+      const short = e.name.replace(/ \((PCM|PCB)\)/, ' $1');
+      if (!(await t(`SELECT 1 FROM papers WHERE exam_id=$1 AND kind='diagnostic'`, [e.id])).length) {
+        const s = e.sections.map((x) => ({ name: 'Diagnostic', minutes: Math.max(12, Math.round(x.minutes / 5)), subjects: x.subjects.map((y) => ({ subject: y.subject, count: Math.max(4, Math.round(y.count / 5)), marks: y.marks })) })); const r = await build(t, s, e.id);
+        if (!r.short.length) { const [p] = await t(`INSERT INTO papers(exam_id,title,kind,sections,negative,max_attempts,solutions,status) VALUES($1,$2,'diagnostic',$3,$4,3,'instant','live') RETURNING id`, [e.id, `Free diagnostic: ${short}`, JSON.stringify(s), e.negative]); for (const [i, x] of r.rows.entries()) await t('INSERT INTO paper_questions VALUES($1,$2,$3,$4,$5)', [p.id, x[0], x[1], i, x[2]]); }
+      }
+      if ((await build(t, e.sections, e.id)).short.length) continue; // not enough questions for a full paper yet
+      await t(`INSERT INTO papers(exam_id,title,kind,sections,negative,max_attempts,solutions,status,random) VALUES($1,$2,'mock',$3,$4,10,'instant','live',true)`, [e.id, `Full mock: ${short}`, JSON.stringify(e.sections), e.negative]);
+    }
+    await t(`INSERT INTO settings(key,value) VALUES('full_bank_1','true')`);
   });
 }

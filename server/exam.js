@@ -97,7 +97,7 @@ export async function start(user, paperId) {
       const list = rows.filter((r) => r[1] === s).map((r) => ({ ...qs.get(r[0]), marks: r[2] })); const subjects = [...new Set(list.map((x) => x.subject))];
       return subjects.flatMap((sub) => { const l = shuffle(list.filter((x) => x.subject === sub)); return [...l.filter((x) => x.qtype !== 'numeric'), ...l.filter((x) => x.qtype === 'numeric')]; }).map((x) => {
         const idx = x.options.map((_o, i) => i); // options that refer to each other keep their order
-        return { q: x.id, m: x.marks, o: x.options.some((o) => /\b(above|both|none of|all of|neither|only [a-d]|[a-d] and [a-d])\b/i.test(o)) ? idx : shuffle(idx) };
+        return { q: x.id, m: x.marks, o: x.options.some((o) => /\b(above|both|none of|all of|neither|only [a-d]|figure \d|[a-d] and [a-d])\b/i.test(o)) ? idx : shuffle(idx) };
       });
     });
     return (await t('INSERT INTO attempts(user_id,paper_id,number,roll,seat,layout) VALUES($1,$2,$3,$4,$5,$6) RETURNING id', [user.id, paper.id, mine.length + 1, rollNo(paper, user), seatNo(paper, user), JSON.stringify(layout)]))[0].id;
@@ -116,7 +116,7 @@ export async function view(user, id, finishSection) {
   await q('UPDATE attempts SET seen_at=now() WHERE id=$1', [id]);
   const before = paper.sections.slice(0, a.section).reduce((n, s) => n + s.minutes * 60, 0);
   return {
-    id: a.id, title: paper.title, roll: a.roll, seat: a.seat, name: user.name, negative: paper.negative,
+    id: a.id, title: paper.title, roll: a.roll, seat: a.seat, name: user.name, negative: paper.negative, calc: paper.calc,
     section: a.section, sections: paper.sections.map((s) => ({ name: s.name, minutes: s.minutes })),
     left: Math.max(0, Math.round(paper.sections[a.section].minutes * 60 - secs(a.section_started_at))), elapsedBase: before, since: new Date(a.section_started_at) - new Date(a.started_at), steps: records(user, await getSpeed()),
     ghost: ghost?.pace?.length ? ghost.pace : null, answeredBefore: a.layout.slice(0, a.section).flat().filter((x) => isAnswered(a.answers[x.q])).length,

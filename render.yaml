@@ -27,3 +27,12 @@ services:
         generateValue: true
       - key: CONTACT_EMAIL
         sync: false
+      # Optional. Email codes at registration (Brevo), and Google sign-in. Each stays off until its values are filled in.
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
