@@ -14,7 +14,7 @@ import writeXlsx from 'write-excel-file/node';
 import { allot, judge } from './scoring.js';
 import * as P from './plans.js';
 import * as S from './speed.js';
-import { mailReady, sendCode, useCode, emailTaken, sendSignup, useSignup } from './mail.js';
+import { mailReady, sendCode, useCode, emailTaken, sendSignup, useSignup, otpMode, putOtpMode, otpWay, sendTest } from './mail.js';
 import * as G from './google.js';
 import { SUBJECTS, TEMPLATE, clean, fingerprint, parseCsv, readUpload, tableToObjects, toCsv } from './importer.js';
 
@@ -72,7 +72,7 @@ export function createApp() {
   api.get('/boot', async (req, res) => {
     const plans = await P.getPlans();
     res.json({
-      user: me(req.user), apk: 3 /* newest Android app shell: match versionCode and the PurvankApp/N user agent */, subjects: SUBJECTS, contact: process.env.CONTACT_EMAIL || null, mail: mailReady(), google: G.googleReady(), institute: req.user?.college_id ? (await one('SELECT name FROM colleges WHERE id=$1', [req.user.college_id]))?.name : null,
+      user: me(req.user), apk: 3 /* newest Android app shell: match versionCode and the PurvankApp/N user agent */, subjects: SUBJECTS, contact: process.env.CONTACT_EMAIL || null, mail: mailReady(), otp: req.user ? undefined : await otpWay(), google: G.googleReady(), institute: req.user?.college_id ? (await one('SELECT name FROM colleges WHERE id=$1', [req.user.college_id]))?.name : null,
       plans: { on: plans.on, exam: plans.exam, all: plans.all, daily: plans.daily }, unread: req.user?.role === 'student' ? (await one('SELECT count(*)::int n FROM notices WHERE user_id=$1 AND read_at IS NULL', [req.user.id])).n : 0,
       exams: (await q('SELECT id,code,name,category,sections,negative FROM exams WHERE active ORDER BY id')).map((e) => ({ ...e, minutes: E.minutesOf(e), questions: E.countOf(e), marks: E.marksOf(e) })),
     });
@@ -92,16 +92,14 @@ export function createApp() {
     const mail = google ? google.email : email(b.email);
     if (await one('SELECT 1 FROM users WHERE mobile=$1', [mob])) throw new Oops(409, 'This mobile number is already registered. One person can have one account, so please sign in instead.', { field: 'mobile' });
     if (await emailTaken(mail)) throw new Oops(409, 'This email already has an account. One person can have one account, so please sign in instead.', { field: 'email' });
-    if (!google && mailReady()) { // the email must be proved with a code first
-      if (!b.code) { await sendSignup(mail); return res.json({ need_code: true, email: mail }); }
-      await useSignup(mail, b.code);
-    }
+    const way = google ? 'off' : await otpWay(); let proved = !!google;
+    if (way !== 'off') { if (!b.code) { const shown = await sendSignup(mail, way); return res.json({ need_code: true, email: mail, ...(shown && { shown }) }); } proved = await useSignup(mail, b.code); }
     const college = b.college ? await one('SELECT id FROM colleges WHERE slug=$1 AND active', [String(b.college)]) : null;
     const share = b.share === true && !!college;
     let u; try {
       u = await one(`INSERT INTO users(role,name,mobile,pass,dob,class_level,exam_id,district,college_id,consent,parent_name,parent_mobile,consent_token,share_college,share_at,email,address,email_ok,agreed_at,stream,google_sub,nopass)
         VALUES('student',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,now(),$18,$19,$20) RETURNING *`,
-      [name, mob, await A.hashPassword(pass), b.dob, opt(b.class_level, 30), exam.id, opt(b.district, 80), college?.id ?? null, minor ? 'pending' : 'ok', pn, pm, minor ? A.token(24) : null, share, share ? new Date() : null, mail, opt(b.address, 300), !!google || mailReady(), opt(b.stream, 40), google?.sub ?? null, !!google && !b.password]);
+      [name, mob, await A.hashPassword(pass), b.dob, opt(b.class_level, 30), exam.id, opt(b.district, 80), college?.id ?? null, minor ? 'pending' : 'ok', pn, pm, minor ? A.token(24) : null, share, share ? new Date() : null, mail, opt(b.address, 300), proved, opt(b.stream, 40), google?.sub ?? null, !!google && !b.password]);
     } catch (e) { dup(e, { email: 'That email already has an account. Sign in instead.', mobile: 'This mobile number is already registered. Sign in instead.' }); }
     if (google) await G.clear(res, google.id); await q('DELETE FROM signups WHERE email=$1', [mail]);
     await A.startSession(req, res, u); res.json({ user: me(u) });
@@ -414,6 +412,9 @@ export function createApp() {
   api.get('/admin/speed', adm, async (req, res) => res.json(await S.overview(optId(req.query.exam))));
   api.put('/admin/speed', adm, async (req, res) => { if (!['all', 'adult', 'none'].includes(req.body.steps)) throw bad('Choose whose steps to record.'); const v = { show: req.body.show === true, steps: req.body.steps }; await S.putSpeed(v); await audit(req.user, 'Changed answer speed settings', `students see it: ${v.show ? 'yes' : 'no'}, steps: ${v.steps}`); res.json({ ok: true }); });
   api.get('/admin/speed.xlsx', adm, async (req, res) => { const l = await S.candidates(id(req.query.exam)); await audit(req.user, 'Downloaded answer speeds', `${l.length} rows`); await xlsx(res, 'purvank-answer-speed.xlsx', [['Name', 'Mobile', 'Mocks', 'Average seconds per answer', 'First mock, seconds', 'Latest mock, seconds', 'Questions answered', 'Accuracy %'], ...l.map((x) => [x.name, x.mobile, x.tests, x.pace, x.first, x.last, x.answered, x.accuracy])], [26, 14]); });
+  api.get('/admin/otp', adm, async (_q, res) => res.json({ mode: await otpMode(), way: await otpWay(), mail: mailReady(), from: process.env.MAIL_FROM || null }));
+  api.put('/admin/otp', adm, async (req, res) => { if (!['auto', 'screen', 'off'].includes(req.body.mode)) throw bad('Choose how students get the code.'); await putOtpMode(req.body.mode); await audit(req.user, 'Changed the registration code', req.body.mode); res.json({ ok: true, way: await otpWay() }); });
+  api.post('/admin/otp/test', adm, limMe(10, 60), async (req, res) => { await sendTest(req.user.email); res.json({ to: req.user.email }); });
   api.get('/admin/plans', adm, async (_q, res) => res.json({ plans: await P.getPlans(), passes: await q(`SELECT p.*,u.name,u.mobile,e.name exam FROM passes p JOIN users u ON u.id=p.user_id LEFT JOIN exams e ON e.id=p.exam_id ORDER BY (p.status='pending') DESC,p.id DESC LIMIT 200`), totals: await one(`SELECT count(*) FILTER (WHERE status='active' AND expires_at>now())::int active,count(*) FILTER (WHERE status='pending')::int pending,COALESCE(sum(amount) FILTER (WHERE status='active'),0)::float received FROM passes`) }));
   api.put('/admin/plans', adm, async (req, res) => { const b = req.body; const upi = String(b.upi || '').trim(); if (upi && !/^[\w.-]{2,}@[A-Za-z][\w.-]+$/.test(upi)) throw bad('Enter a valid UPI ID, like name@bank.'); if (b.on === true && !upi) throw bad('Add your UPI ID before turning plans on.'); const v = { on: b.on === true, upi, payee: opt(b.payee, 80) || '', exam: num(b.exam, 'Exam Pass price', 1, 100000), all: num(b.all, 'All Exams price', 1, 100000), daily: Math.round(num(b.daily, 'Free practice questions a day', 0, 1000)) }; await P.putPlans(v); await audit(req.user, `Saved plans (${v.on ? 'on' : 'off'})`, `UPI ${upi || 'none'}, ${v.exam} and ${v.all}`); res.json({ ok: true }); });
   api.post('/admin/passes/:id', adm, async (req, res) => { const ok = req.body.ok === true; const [x] = await q(`UPDATE passes SET status=$2,expires_at=CASE WHEN $3 THEN now()+interval '1 year' END WHERE id=$1 AND status='pending' RETURNING *`, [id(req.params.id), ok ? 'active' : 'rejected', ok]); if (!x) throw new Oops(404, 'This payment was already handled.'); await q('INSERT INTO notices(user_id,title,link) VALUES($1,$2,$3)', [x.user_id, ok ? 'Your plan is active for one year' : 'We could not match your payment. Check the transaction ID and send it again', '/plans']); await audit(req.user, ok ? 'Approved a payment' : 'Rejected a payment', `${x.ref || 'no reference'}, ₹${x.amount}`); res.json({ ok: true }); });
